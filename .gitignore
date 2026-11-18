@@ -1,0 +1,8 @@
+.build/
+dist/
+*.app
+.DS_Store
+*.xcuserstate
+.env
+vpn.env
+*.log

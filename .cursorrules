@@ -1,0 +1,7 @@
+这是 Mac 菜单栏 App「换线」，不是网页项目。
+
+- Swift，菜单栏，不写订阅 URL、secret、节点密码
+- 切换只调用 ~/.hermes/skills/devops/vpn-stability-agent/scripts/vpn_ctl.sh
+- 测试禁止执行 switch（会改系统代理）
+- 提交格式：type(scope): message
+- 双推 GitHub + Gitea
