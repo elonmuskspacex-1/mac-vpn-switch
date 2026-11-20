@@ -1,15 +1,29 @@
 # 换线
 
-Mac 专用 VPN 切换。菜单栏点一下，在小火箭、mihomo、极连云之间换。
+Mac 菜单栏 App。在小火箭、mihomo、极连云之间查看状态、测速、手动切换，也可以打开自动换线。
 
 仓库名：`mac-vpn-switch`  
-显示名：换线
+显示名：换线  
+包名：`local.huanxian.mac-vpn-switch`
 
-本程序不存订阅、不存密钥。真正换线仍走本机已有脚本：
+本程序不存订阅、不存密钥、不内置节点。真正的检测和切换只调用本机已有脚本：
 
 `~/.hermes/skills/devops/vpn-stability-agent/scripts/vpn_ctl.sh`
 
-## 装上
+- `vpn_ctl.sh detect` 只读，输出 `KEY=VALUE`
+- `vpn_ctl.sh switch clash|shadowrocket|jilianyun` 会改系统代理
+
+三条线路：
+
+| 界面名 | 脚本参数 | 本机代理端口 | 说明 |
+| --- | --- | --- | --- |
+| 小火箭 | `shadowrocket` | 1082 | |
+| mihomo | `clash` | 7890 | 控制器 API 9090 只作显示，App 不连接、不读取密钥 |
+| 极连云 | `jilianyun` | 7892 | |
+
+## 安装
+
+在 Mac 上：
 
 ```bash
 cd ~/mac-vpn-switch
@@ -17,19 +31,170 @@ make install
 open ~/Applications/换线.app
 ```
 
-菜单栏出现「换线·通」或「换线·断」。点开可切到小火箭 / mihomo / 极连云。
+`make install` 装到 `~/Applications/换线.app`。它不会把技能写进 `~/.hermes`，也不会执行 `switch`。
 
-## 命令行（不改网）
+菜单栏没有 Dock 图标（`LSUIElement`）。图标文案是「换线·通」或「换线·断」，切换过程中是「换线·切」。
+
+## 主窗口
+
+点菜单里的「打开主窗口」。窗口里能看到：
+
+- 当前在用哪一条，以及通或断
+- 三条线路各自的本机端口、最近一次延迟、是否可达
+- 测速、刷新、切换按钮
+- 自动换线、开机自启、全局快捷键、外部控制、外部分析的开关
+- 本机规则分析
+- 切换记录，可以选中复制，也可以按按钮复制
+
+菜单里仍然可以直接切换三条线路、测速、刷新、开关自动换线、复制上次脚本输出和切换记录。
+
+## 测速
+
+「测速」对三条线路各自的 `127.0.0.1` 端口做探测：先按 HTTP 代理发请求，不成再按 SOCKS5 握手。默认目标是 `www.gstatic.com:80/generate_204`，只用来测延迟，可以在配置文件里改 `probeTargetHost`、`probeTargetPort`、`probePath`。
+
+测速不会调用 `vpn_ctl.sh switch`，也不会改系统代理。端口不是 `127.0.0.1` 时直接拒绝。
+
+## 断线提醒
+
+检测从「通」变成「断」时发一条 macOS 通知。打开 App 时如果本来就是断的，不会补发。第一次需要允许通知。
+
+分析里出现抖动、延迟尖峰、可用率下降时也会通知。同一条异常一小时内只提醒一次。
+
+## 自动换线
+
+默认关闭。在主窗口或菜单里打开。
+
+打开后大约每 20 秒做一次只读 `detect`。同时满足下面这些条件才切换：
+
+1. 当前线路连续 2 次检测为断。一次抖动不会切。
+2. 距离上一次真正执行过的切换已经超过 90 秒。失败的脚本调用也计入冷却，避免来回打脚本。
+3. 三条线路都有 60 秒内的测速结果。没有的话先测速。测速本身不切换。
+4. 至少有一条测速通过。都不可达就不切。
+5. 选中的线路不是当前这条。
+
+选线：在测速通过的线路里取延迟最低的。如果分析首选也测通了，并且延迟不超过最快线路 80 毫秒，就改选首选。自动换线优先用本机规则；如果外部分析在最近 10 分钟内成功跑过，并且开关是开的，就用那次结果里的首选。
+
+菜单、主窗口、全局快捷键的手动切换随时可用，不受冷却限制，并会重新开始 90 秒冷却。自动换线如果发现有手动切换正在排队，会让出这一轮。
+
+这些数字写在 `~/Library/Application Support/换线/config.json`：`detectIntervalSeconds`、`debounceFailures`、`cooldownSeconds`、`probeStaleSeconds`、`preferSlackMs`。改完重新打开 App。界面上的开关会立刻保存。
+
+## 切换记录
+
+每次真正调用了脚本的切换，以及外部请求被冷却或「目标刚刚测速失败」拒绝的情况，都会记下时间、来源、来去线路、原因、退出码和脚本输出。来源是：
+
+- 手动·菜单
+- 手动·窗口
+- 手动·快捷键
+- 外部·命令行
+- 外部·接口
+- 自动
+
+记录在应用支持目录的 `logs.jsonl`，主窗口可以查看和复制。单条脚本输出最多保留 4000 字，文件最多保留最近 2000 条。
+
+## 开机自启
+
+主窗口里打开「开机自启」。优先用 macOS 13 的 `SMAppService`。如果系统不接受临时签名的 App，就退回 LaunchAgent：
+
+`~/Library/LaunchAgents/local.huanxian.mac-vpn-switch.plist`
+
+plist 里只有 App 可执行文件路径，没有订阅、密钥或令牌。
+
+## 全局快捷键
+
+默认打开。`⌃⌥⌘S`（Control、Option、Command 和 S）按小火箭 → mihomo → 极连云的顺序切到下一条，记为手动切换，不受冷却限制。可以在主窗口关掉。
+
+## 外部控制
+
+给本机上的 Hermes、Grok Bot 或其他助手用。默认关闭，主窗口里可以一键关掉或打开。
+
+安全设计：
+
+- 只绑定 `127.0.0.1`，拒绝 `0.0.0.0` 和其他地址。连上来的对端也必须是 127.0.0.0/8。
+- 首次启动生成 32 字节随机令牌，写在 `~/Library/Application Support/换线/token`，权限 `600`。目录权限 `700`。令牌不进仓库，界面不明文展示，可以点「复制令牌」。
+- 每个请求都要 `Authorization: Bearer <令牌>`。比较时走固定长度异或，避免按内容提前返回。
+- 命令行和接口发起的切换记为外部来源，与自动换线共用冷却。目标如果有一份新鲜测速而且不可达，就拒绝，不调用脚本。
+- 同一时间脚本调用会串行。接口一次处理一个连接，测速和切换进行时，下一个请求会等这次结束。
+- `switch` 的参数只接受 `shadowrocket`、`clash`、`jilianyun` 三个完整字符串。
+
+默认端口 `12721`，在主窗口改完点「应用端口」。也写在 `config.json` 的 `apiPort`。
+
+命令行（输出 JSON，除了 `detect`）：
 
 ```bash
-make test
-make detect
+BIN=~/Applications/换线.app/Contents/MacOS/huanxian
+"$BIN" status
+"$BIN" speedtest
+"$BIN" switch clash
+"$BIN" logs
+"$BIN" auto on
+"$BIN" auto off
+"$BIN" analyze
+"$BIN" metrics
+"$BIN" detect
 ```
 
-`switch` 会改系统代理，菜单里点了才执行。
+`detect` 直接跑只读检测，不经过接口，也不改系统代理。其余命令要求 App 正在运行且外部控制已打开。CLI 自己读支持目录里的端口和令牌，并带上 `X-Huanxian-Source: cli`。
+
+接口都在 `http://127.0.0.1:12721`：
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `/v1/status` | 当前线路、三条状态、开关 |
+| POST | `/v1/speedtest` | 测速，不切换 |
+| POST | `/v1/switch` | 正文 `{"client":"clash"}` |
+| GET | `/v1/logs?limit=100` | 切换记录 |
+| POST | `/v1/auto` | 正文 `{"enabled":true}` |
+| GET | `/v1/analyze` | 分析报告。外部分析打开时会调用它，否则只有本机规则 |
+| GET | `/v1/metrics?limit=200` | 原始测速、检测和切换记录，给外部助手自己分析 |
+
+业务上的拒绝（冷却、未知线路）也返回 HTTP 200 和 `{"ok":false,"error":"..."}`。未带令牌是 401。CLI 在 `ok` 不是 true 时退出码为 1。
+
+```bash
+TOKEN=$(cat "$HOME/Library/Application Support/换线/token")
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:12721/v1/status
+```
+
+更完整的字段说明在 `integrations/API.md`。Hermes 技能示例在 `integrations/hermes/SKILL.md`，需要的话自己复制到 `~/.hermes/skills/huanxian/`。
+
+## 分析
+
+App 把测速和检测记在应用支持目录的 `probes.jsonl`、`detects.jsonl`。本机规则不联网，看最近 7 天（没有近 7 天的数据就用全部）：
+
+- 每条线路的样本数、可用率、中位延迟、P95、抖动（P95 减中位）、断线次数
+- 抖动达到 150 ms 且样本不少于 5 次，标成经常抖动
+- 按本机小时看哪条更稳（该小时至少 2 个样本）
+- 首选：可用率优先，再看中位延迟，抖动大的减分。完全没测通就不推荐
+
+主窗口展示这些结论。自动换线选线时会参考首选。
+
+## 外部分析
+
+默认关闭。这是一个可选的 OpenAI 兼容接口，不是换线必需的。
+
+打开前要填 `http` 或 `https` 地址。密钥只从这两处读，不会写进仓库或配置 JSON：
+
+- 环境变量 `HUANXIAN_AI_API_KEY`
+- `~/Library/Application Support/换线/ai.key`（一行，建议权限 600）
+
+发出去的内容只有聚合后的可用率、延迟、断线次数和最近的测速是否成功。不发送订阅、令牌、脚本原文或代理地址。模型如果推荐了三条线路之外的名字，会被丢掉。调用失败就继续用本机规则。自动换线不会为了分析去执行 `switch`。
+
+## 开发
+
+```bash
+make test     # swift test，不联网也能过，不执行 switch
+make detect   # 只读当前客户端
+make install  # 安装到 ~/Applications/换线.app
+```
+
+逻辑在 `Sources/HuanxianCore`，可以用 `swift test` 在 Linux 上跑。菜单栏、主窗口、通知、全局快捷键和登录项在 `Sources/Huanxian`，需要 Mac 上的 AppKit。
+
+测试里的切换用注入的假脚本。真脚本路径上还有一道 `HUANXIAN_FORBID_SWITCH=1`：`make test` 和 `make detect` 会带上它。正常打开 App 时没有这个变量，手动切换可以执行。
+
+支持目录可以用 `HUANXIAN_SUPPORT_DIR` 指到别处，测试会这么做。日常使用不用设。
 
 ## 不做
 
-- 不内置节点、不内置订阅链接
-- 不替代小火箭或 Clash 本体
-- 极连云没有控制器时，脚本只能拉起 App，不能按名换节点
+- 不内置节点，不内置订阅链接，不读取 `vpn.env`
+- 不替代小火箭、mihomo 或极连云本身
+- 不在测试或安装时执行 `switch`
+- 不在安装时改写 `~/.hermes`

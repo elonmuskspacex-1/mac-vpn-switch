@@ -1,0 +1,47 @@
+---
+name: huanxian
+description: 查询和控制本机「换线」App（小火箭、mihomo、极连云）。用命令行查状态、测速、切换、看日志、开关自动换线、读取分析。不要调用 vpn_ctl.sh switch，不要读取订阅。
+---
+
+# 换线
+
+用户要看当前 VPN 线路、测延迟、换线、查看切换记录，或让你根据延迟做选择时使用。
+
+换线 App 必须已经打开，并且主窗口里的「外部控制」是开的。安装 App 不会自动安装这份技能。
+
+## 命令
+
+可执行文件：
+
+```bash
+~/Applications/换线.app/Contents/MacOS/huanxian
+```
+
+输出是 JSON。
+
+```bash
+~/Applications/换线.app/Contents/MacOS/huanxian status
+~/Applications/换线.app/Contents/MacOS/huanxian speedtest
+~/Applications/换线.app/Contents/MacOS/huanxian analyze
+~/Applications/换线.app/Contents/MacOS/huanxian metrics
+~/Applications/换线.app/Contents/MacOS/huanxian logs
+~/Applications/换线.app/Contents/MacOS/huanxian auto on
+~/Applications/换线.app/Contents/MacOS/huanxian auto off
+~/Applications/换线.app/Contents/MacOS/huanxian switch clash
+```
+
+`switch` 只能接 `shadowrocket`、`clash` 或 `jilianyun`。
+
+## 规则
+
+- 先 `status` 或 `speedtest`，再决定要不要 `switch`。
+- 外部切换和自动换线共用冷却，默认 90 秒。返回 `error` 为 `cooldown` 时看 `retryAfterSeconds`，到时间再试一次。
+- `target_down` 表示这条线刚刚测速失败，换一条测通的。
+- `speedtest` 和 `metrics` 不会改系统代理。
+- 不要执行 `vpn_ctl.sh switch`，不要读订阅 URL、`vpn.env` 或节点密码。
+- 令牌在 `~/Library/Application Support/换线/token`。命令行会自己读。不要把令牌写进技能、仓库或日志。
+- 要自己判断时用 `metrics`。要本机规则的结论时用 `analyze`。
+
+## 放进 Hermes
+
+把本目录复制为 `~/.hermes/skills/huanxian/`。不要期待 `make install` 会做这件事。

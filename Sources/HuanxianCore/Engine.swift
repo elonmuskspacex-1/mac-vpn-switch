@@ -1,0 +1,605 @@
+import Foundation
+
+public final class Engine {
+    public let paths: AppPaths
+    private let runner: CtlRunning
+    private let prober: LatencyProbing
+    private let clock: () -> Date
+    private let env: [String: String]
+    private let transport: InsightTransport
+    private let lock = NSLock()
+    private let op = NSLock()
+
+    private var config: AppConfig
+    private var fields: [String: String] = [:]
+    private var probes: [String: ProbeSample] = [:]
+    private var consecutiveDown = 0
+    private var lastSwitchAt: Date?
+    private var busy = false
+    private var lastOutput = ""
+    private var wasHealthy: Bool?
+    private var manualPending = 0
+    private var apiMessage = "外部控制默认关闭"
+    private var probeLog: [ProbeSample] = []
+    private var detectLog: [DetectRecord] = []
+    private var switchLog: [SwitchLogEntry] = []
+    private var notified: [String: Date] = [:]
+    private var cachedExternal: (at: Date, report: AnalysisReport)?
+
+    public init(
+        runner: CtlRunning,
+        prober: LatencyProbing,
+        paths: AppPaths,
+        clock: @escaping () -> Date = Date.init,
+        env: [String: String]? = nil,
+        transport: InsightTransport? = nil
+    ) {
+        self.runner = runner
+        self.prober = prober
+        self.paths = paths
+        self.clock = clock
+        self.env = env ?? ProcessInfo.processInfo.environment
+        self.transport = transport ?? URLSessionInsightTransport()
+        FileStore.ensureDirectory(paths.root)
+        self.config = AppConfig.load(from: paths.config)
+        self.probeLog = JSONLFile.load(ProbeSample.self, from: paths.probes)
+        self.detectLog = JSONLFile.load(DetectRecord.self, from: paths.detects)
+        self.switchLog = JSONLFile.load(SwitchLogEntry.self, from: paths.logs)
+        let state = RuntimeState.load(from: paths.state)
+        self.lastSwitchAt = state.lastSwitchAt
+        self.notified = state.notified
+        for sample in probeLog {
+            probes[sample.client] = sample
+        }
+        _ = TokenStore.loadOrCreate(at: paths.token)
+        if !config.apiEnabled {
+            apiMessage = "外部控制已关闭。打开后只监听 127.0.0.1。"
+        }
+    }
+
+    public func apiToken() -> String {
+        TokenStore.loadOrCreate(at: paths.token)
+    }
+
+    public func snapshot() -> AppSnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        return snapshotUnlocked()
+    }
+
+    public func explainAuto() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return explain(decisionUnlocked())
+    }
+
+    public func refresh() -> (AppSnapshot, [AppEvent]) {
+        op.lock()
+        defer { op.unlock() }
+        return refreshHoldingOp(auto: false)
+    }
+
+    public func tick() -> (AppSnapshot, [AppEvent]) {
+        op.lock()
+        defer { op.unlock() }
+        return refreshHoldingOp(auto: true)
+    }
+
+    public func speedtest() -> (AppSnapshot, [AppEvent]) {
+        op.lock()
+        defer { op.unlock() }
+        speedtestHoldingOp()
+        let snap = withLock { snapshotUnlocked() }
+        return (snap, [])
+    }
+
+    @discardableResult
+    public func setAuto(_ enabled: Bool) -> AppSnapshot {
+        withLock {
+            config.autoSwitchEnabled = enabled
+            saveConfigUnlocked()
+            return snapshotUnlocked()
+        }
+    }
+
+    @discardableResult
+    public func setAPIEnabled(_ enabled: Bool) -> AppSnapshot {
+        withLock {
+            config.apiEnabled = enabled
+            apiMessage = enabled ? "外部控制准备监听 127.0.0.1:\(config.apiPort)" : "外部控制已关闭"
+            saveConfigUnlocked()
+            return snapshotUnlocked()
+        }
+    }
+
+    public func setAPIPort(_ port: Int) -> String? {
+        guard (1024...65535).contains(port) else { return "端口需要在 1024 到 65535 之间" }
+        withLock {
+            config.apiPort = port
+            saveConfigUnlocked()
+        }
+        return nil
+    }
+
+    public func setAPIMessage(_ message: String) {
+        withLock { apiMessage = message }
+    }
+
+    @discardableResult
+    public func setHotkey(_ enabled: Bool) -> AppSnapshot {
+        withLock {
+            config.hotkeyEnabled = enabled
+            saveConfigUnlocked()
+            return snapshotUnlocked()
+        }
+    }
+
+    @discardableResult
+    public func setLaunchAtLogin(_ enabled: Bool) -> AppSnapshot {
+        withLock {
+            config.launchAtLogin = enabled
+            saveConfigUnlocked()
+            return snapshotUnlocked()
+        }
+    }
+
+    public func setExternalAI(enabled: Bool, endpoint: String?, model: String?) -> String? {
+        let nextEndpoint = endpoint ?? withLock { config.externalAIEndpoint }
+        let nextModel = model ?? withLock { config.externalAIModel }
+        if enabled {
+            guard EndpointCheck.validate(nextEndpoint) != nil else {
+                return "外部分析地址需要是 http 或 https"
+            }
+            guard SecretStore.aiKey(env: env, directory: paths.root) != nil else {
+                return "没有找到密钥。请设置环境变量 HUANXIAN_AI_API_KEY，或把密钥写入应用支持目录里的 ai.key"
+            }
+        }
+        withLock {
+            config.externalAIEnabled = enabled
+            config.externalAIEndpoint = nextEndpoint
+            config.externalAIModel = nextModel
+            if !enabled { cachedExternal = nil }
+            saveConfigUnlocked()
+        }
+        return nil
+    }
+
+    public func replaceConfig(_ body: (inout AppConfig) -> Void) {
+        withLock {
+            body(&config)
+            config.clamp()
+            saveConfigUnlocked()
+        }
+    }
+
+    public func switchLine(_ client: String, source: SwitchOrigin, reason: String?) -> SwitchAttempt {
+        if source != .auto {
+            withLock { manualPending += 1 }
+        }
+        defer {
+            if source != .auto {
+                withLock { manualPending -= 1 }
+            }
+        }
+        op.lock()
+        defer { op.unlock() }
+        return performHoldingOp(client: client, source: source, reason: reason)
+    }
+
+    public func cycle(source: SwitchOrigin) -> SwitchAttempt {
+        let active = snapshot().active
+        let next = Line.next(after: active)
+        return switchLine(next.rawValue, source: source, reason: "按顺序切换到下一条")
+    }
+
+    public func recentLogs(limit: Int) -> [SwitchLogEntry] {
+        withLock {
+            Array(switchLog.suffix(max(1, min(limit, 500))))
+        }
+    }
+
+    public func logsText(limit: Int = 200) -> String {
+        LogText.render(recentLogs(limit: limit))
+    }
+
+    public func metrics(limit: Int = 200) -> MetricsDump {
+        withLock {
+            let count = max(1, min(limit, 500))
+            return MetricsDump(
+                ok: true,
+                probes: Array(probeLog.suffix(count)),
+                detects: Array(detectLog.suffix(count)),
+                switches: Array(switchLog.suffix(count))
+            )
+        }
+    }
+
+    public func ruleReport() -> AnalysisReport {
+        let data = withLock { (probeLog, detectLog, switchLog, clock()) }
+        return Analyzer.report(probes: data.0, detects: data.1, switches: data.2, now: data.3)
+    }
+
+    public func analyze() -> AnalysisReport {
+        let rules = ruleReport()
+        let context = withLock { (config.externalAIEnabled, config.externalAIEndpoint, config.externalAIModel, probeLog, detectLog) }
+        guard context.0 else { return rules }
+        guard let url = EndpointCheck.validate(context.1) else {
+            var report = rules
+            report.reasons.append("外部分析地址无效，已使用本机规则。")
+            return report
+        }
+        guard let key = SecretStore.aiKey(env: env, directory: paths.root) else {
+            var report = rules
+            report.reasons.append("外部分析没有密钥，已使用本机规则。")
+            return report
+        }
+        var payload = InsightMerge.payload(report: rules, probes: context.3, detects: context.4)
+        if !context.2.isEmpty, var object = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] {
+            object["model"] = context.2
+            if let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) {
+                payload = data
+            }
+        }
+        switch transport.post(url: url, body: payload, apiKey: key) {
+        case .failure:
+            var report = rules
+            report.reasons.append("外部分析不可用，已使用本机规则。")
+            return report
+        case .success(let data):
+            guard let advice = InsightMerge.parse(data) else {
+                var report = rules
+                report.reasons.append("外部分析不可用，已使用本机规则。")
+                return report
+            }
+            let merged = InsightMerge.apply(rules: rules, advice: advice, now: clock())
+            withLock { cachedExternal = (clock(), merged) }
+            return merged
+        }
+    }
+
+    private func refreshHoldingOp(auto: Bool) -> (AppSnapshot, [AppEvent]) {
+        var events: [AppEvent] = []
+        let detected = runner.run(["detect"])
+        events.append(contentsOf: withLock { applyDetectUnlocked(detected) })
+        if auto && withLock({ manualPending == 0 && config.autoSwitchEnabled }) {
+            events.append(contentsOf: autoHoldingOp())
+        }
+        events.append(contentsOf: collectAnomalies())
+        return (withLock { snapshotUnlocked() }, events)
+    }
+
+    private func autoHoldingOp() -> [AppEvent] {
+        if withLock({ manualPending > 0 }) { return [] }
+        let first = withLock { decisionUnlocked() }
+        let decision: PolicyDecision
+        if case .needProbes = first {
+            if withLock({ manualPending > 0 }) { return [] }
+            speedtestHoldingOp()
+            if withLock({ manualPending > 0 }) { return [] }
+            decision = withLock { decisionUnlocked() }
+        } else {
+            decision = first
+        }
+        guard case let .switchTo(client, reason) = decision else { return [] }
+        if withLock({ manualPending > 0 }) { return [] }
+        let attempt = performHoldingOp(client: client, source: .auto, reason: reason)
+        guard attempt.ok else { return [] }
+        return [AppEvent(title: "换线", body: "已自动切换到\(Line.label(for: client))", key: "switched")]
+    }
+
+    private func speedtestHoldingOp() {
+        let timeout = withLock { config.probeTimeoutSeconds }
+        let lines = Line.allCases
+        let bag = ProbeBag()
+        let group = DispatchGroup()
+        for line in lines {
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                var sample = self.prober.measure(client: line.rawValue, port: line.proxyPort, timeout: timeout)
+                sample.at = self.clock()
+                bag.add(sample)
+                group.leave()
+            }
+        }
+        group.wait()
+        let samples = bag.items
+        withLock {
+            for sample in samples {
+                probes[sample.client] = sample
+                probeLog.append(sample)
+            }
+            if probeLog.count > JSONLFile.maxCount {
+                probeLog = Array(probeLog.suffix(JSONLFile.maxCount))
+            }
+            JSONLFile.save(probeLog, to: paths.probes)
+        }
+    }
+
+    private func performHoldingOp(client: String, source: SwitchOrigin, reason: String?) -> SwitchAttempt {
+        let gate = withLock { () -> (SwitchAttempt?, String, ProbeSample?) in
+            let active = fields["ACTIVE"] ?? ""
+            let fresh = freshProbeUnlocked(client)
+            if let rejection = ExternalGuard.rejection(
+                source: source,
+                client: client,
+                active: active,
+                cooldownRemaining: source.respectsGuards ? cooldownRemainingUnlocked() : 0,
+                freshProbe: fresh
+            ) {
+                let entry = rejection.error == "cooldown" || rejection.error == "target_down"
+                    ? appendLogUnlocked(
+                        source: source,
+                        from: active,
+                        to: client,
+                        reason: rejection.message,
+                        ok: false,
+                        exitCode: -1,
+                        output: ""
+                    )
+                    : nil
+                let attempt = SwitchAttempt(
+                    ok: false,
+                    error: rejection.error,
+                    message: rejection.message,
+                    retryAfterSeconds: rejection.retryAfter,
+                    log: entry,
+                    status: snapshotUnlocked()
+                )
+                return (attempt, active, fresh)
+            }
+            return (nil, active, fresh)
+        }
+        if let attempt = gate.0 { return attempt }
+        let defaultReason: String
+        switch source {
+        case .menu: defaultReason = "从菜单切换"
+        case .window: defaultReason = "从主窗口切换"
+        case .hotkey: defaultReason = "全局快捷键切换"
+        case .cli: defaultReason = "外部命令行请求切换"
+        case .api: defaultReason = "外部接口请求切换"
+        case .auto: defaultReason = "自动换线"
+        }
+        let why = reason ?? defaultReason
+        guard let args = Line.switchArgs(for: client) else {
+            return withLock {
+                SwitchAttempt(ok: false, error: "unknown_client", message: "未知线路", retryAfterSeconds: nil, log: nil, status: snapshotUnlocked())
+            }
+        }
+        withLock { busy = true }
+        let switched = runner.run(args)
+        let detected = runner.run(["detect"])
+        return withLock {
+            busy = false
+            var output = switched.stdout
+            if !switched.stderr.isEmpty { output += switched.stderr }
+            if output.count > 4000 { output = String(output.prefix(4000)) }
+            let from = fields["ACTIVE"] ?? ""
+            _ = applyDetectUnlocked(detected)
+            lastSwitchAt = clock()
+            let entry = appendLogUnlocked(
+                source: source,
+                from: from,
+                to: client,
+                reason: why,
+                ok: switched.code == 0,
+                exitCode: Int(switched.code),
+                output: output
+            )
+            lastOutput = output + detected.stdout
+            let message = switched.code == 0 ? "已切换到\(Line.label(for: client))" : "切换到\(Line.label(for: client))失败"
+            return SwitchAttempt(
+                ok: switched.code == 0,
+                error: switched.code == 0 ? nil : "script_failed",
+                message: message,
+                retryAfterSeconds: nil,
+                log: entry,
+                status: snapshotUnlocked()
+            )
+        }
+    }
+
+    private func collectAnomalies() -> [AppEvent] {
+        let report = ruleReport()
+        return withLock {
+            let now = clock()
+            var events: [AppEvent] = []
+            var changed = false
+            for anomaly in report.anomalies where anomaly.kind != "disconnect" {
+                if let last = notified[anomaly.id], now.timeIntervalSince(last) < 3600 { continue }
+                notified[anomaly.id] = now
+                changed = true
+                events.append(AppEvent(title: "换线", body: anomaly.message, key: "anomaly-\(anomaly.id)"))
+            }
+            if changed { saveStateUnlocked() }
+            return events
+        }
+    }
+
+    private func applyDetectUnlocked(_ result: CtlResult) -> [AppEvent] {
+        var text = result.stdout
+        if result.code != 0 && !result.stderr.isEmpty { text += result.stderr }
+        if !text.isEmpty { lastOutput = text }
+        let healthy: Bool
+        if result.fields.isEmpty && result.code != 0 {
+            healthy = false
+        } else {
+            fields = result.fields
+            healthy = DetectText.isHealthy(fields)
+        }
+        if healthy {
+            consecutiveDown = 0
+        } else {
+            consecutiveDown += 1
+        }
+        let active = fields["ACTIVE"] ?? ""
+        let record = DetectRecord(at: clock(), active: active, healthy: healthy)
+        detectLog.append(record)
+        if detectLog.count > JSONLFile.maxCount {
+            detectLog = Array(detectLog.suffix(JSONLFile.maxCount))
+        }
+        JSONLFile.save(detectLog, to: paths.detects)
+        var events: [AppEvent] = []
+        if let wasHealthy, wasHealthy, !healthy {
+            let label = Line.label(for: active)
+            let body = config.autoSwitchEnabled
+                ? "当前线路已断开（\(label)）。确认后会按规则自动换线。"
+                : "当前线路已断开（\(label)）。自动换线没有打开。"
+            events.append(AppEvent(title: "换线", body: body, key: "disconnect"))
+        }
+        wasHealthy = healthy
+        return events
+    }
+
+    private func decisionUnlocked() -> PolicyDecision {
+        let fresh = Line.allCases.allSatisfy { freshProbeUnlocked($0.rawValue) != nil }
+        let samples = Line.allCases.compactMap { freshProbeUnlocked($0.rawValue) }
+        let input = PolicyInput(
+            autoEnabled: config.autoSwitchEnabled,
+            active: fields["ACTIVE"] ?? "",
+            healthy: DetectText.isHealthy(fields),
+            consecutiveDown: consecutiveDown,
+            debounceFailures: config.debounceFailures,
+            cooldownRemaining: cooldownRemainingUnlocked(),
+            probes: samples,
+            probesAreFresh: fresh,
+            recommended: recommendationUnlocked(),
+            preferSlackMs: config.preferSlackMs,
+            manualPending: manualPending > 0
+        )
+        return AutoPolicy.decide(input)
+    }
+
+    private func freshProbeUnlocked(_ client: String) -> ProbeSample? {
+        guard let sample = probes[client] else { return nil }
+        if clock().timeIntervalSince(sample.at) > config.probeStaleSeconds { return nil }
+        return sample
+    }
+
+    private func recommendationUnlocked() -> String? {
+        if config.externalAIEnabled, let cachedExternal, clock().timeIntervalSince(cachedExternal.at) < 600 {
+            return cachedExternal.report.recommended
+        }
+        return Analyzer.report(probes: probeLog, detects: detectLog, switches: switchLog, now: clock()).recommended
+    }
+
+    private func cooldownRemainingUnlocked() -> Int {
+        guard let lastSwitchAt else { return 0 }
+        let left = config.cooldownSeconds - clock().timeIntervalSince(lastSwitchAt)
+        if left <= 0 { return 0 }
+        return Int(ceil(left))
+    }
+
+    private func appendLogUnlocked(
+        source: SwitchOrigin,
+        from: String,
+        to: String,
+        reason: String,
+        ok: Bool,
+        exitCode: Int,
+        output: String
+    ) -> SwitchLogEntry {
+        let entry = SwitchLogEntry(
+            id: UUID().uuidString,
+            at: clock(),
+            source: source.rawValue,
+            sourceLabel: source.label,
+            fromClient: from,
+            toClient: to,
+            reason: reason,
+            ok: ok,
+            exitCode: exitCode,
+            output: output
+        )
+        switchLog.append(entry)
+        if switchLog.count > JSONLFile.maxCount {
+            switchLog = Array(switchLog.suffix(JSONLFile.maxCount))
+        }
+        JSONLFile.save(switchLog, to: paths.logs)
+        saveStateUnlocked()
+        return entry
+    }
+
+    private func saveStateUnlocked() {
+        RuntimeState(lastSwitchAt: lastSwitchAt, notified: notified).save(to: paths.state)
+    }
+
+    private func saveConfigUnlocked() {
+        config.save(to: paths.config)
+    }
+
+    private func snapshotUnlocked() -> AppSnapshot {
+        let active = fields["ACTIVE"] ?? ""
+        let healthy = DetectText.isHealthy(fields)
+        let lines = Line.allCases.map { line in
+            let sample = probes[line.rawValue]
+            return LineStatus(
+                id: line.rawValue,
+                label: line.label,
+                port: line.proxyPort,
+                apiPort: line.apiPort,
+                active: line.rawValue == active,
+                latencyMs: sample?.latencyMs,
+                reachable: sample?.reachable,
+                probedAt: sample?.at
+            )
+        }
+        return AppSnapshot(
+            ok: true,
+            title: busy ? "换线·切" : DetectText.title(for: fields),
+            active: active,
+            activeLabel: Line.label(for: active),
+            healthy: healthy,
+            proxy: fields["PROXY"] ?? "",
+            busy: busy,
+            autoSwitch: config.autoSwitchEnabled,
+            apiEnabled: config.apiEnabled,
+            apiPort: config.apiPort,
+            apiMessage: apiMessage,
+            hotkeyEnabled: config.hotkeyEnabled,
+            launchAtLogin: config.launchAtLogin,
+            externalAIEnabled: config.externalAIEnabled,
+            externalAIEndpoint: config.externalAIEndpoint,
+            cooldownRemainingSeconds: cooldownRemainingUnlocked(),
+            consecutiveDown: consecutiveDown,
+            detectIntervalSeconds: config.detectIntervalSeconds,
+            lines: lines,
+            lastOutput: lastOutput,
+            autoExplanation: explain(decisionUnlocked()),
+            detail: fields["DETAIL"] ?? ""
+        )
+    }
+
+    private func explain(_ decision: PolicyDecision) -> String {
+        switch decision {
+        case .hold(let text): return text
+        case .waitDebounce(let have, let need): return "已连续 \(have) 次为断，还要到 \(need) 次才考虑切换"
+        case .cooldown(let remaining): return "冷却中，还要 \(remaining) 秒"
+        case .noCandidate(let text): return text
+        case .needProbes: return "当前线路已确认断开，下次会先测速再决定"
+        case .switchTo(let client, _): return "条件已满足，将切到\(Line.label(for: client))"
+        }
+    }
+
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+}
+
+private final class ProbeBag {
+    private let lock = NSLock()
+    private var storage: [ProbeSample] = []
+
+    func add(_ sample: ProbeSample) {
+        lock.lock()
+        storage.append(sample)
+        lock.unlock()
+    }
+
+    var items: [ProbeSample] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+}

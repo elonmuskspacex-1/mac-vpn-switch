@@ -6,29 +6,31 @@ INSTALL := $(HOME)/Applications/$(APP_NAME).app
 .PHONY: build app install test detect open
 
 build:
+	swift build -c release --product huanxian
 	mkdir -p .build
-	swiftc -parse-as-library -O -o $(BIN) Sources/Huanxian/main.swift
-	codesign --force --sign - $(BIN)
+	cp .build/release/huanxian $(BIN)
+	if [ "$$(uname)" = "Darwin" ]; then codesign --force --sign - $(BIN); fi
 
 app: build
 	rm -rf "$(APP)"
 	mkdir -p "$(APP)/Contents/MacOS"
 	cp $(BIN) "$(APP)/Contents/MacOS/huanxian"
 	cp Info.plist "$(APP)/Contents/Info.plist"
-	codesign --force --deep --sign - "$(APP)"
+	if [ "$$(uname)" = "Darwin" ]; then codesign --force --deep --sign - "$(APP)"; fi
 
 install: app
 	mkdir -p "$(HOME)/Applications"
 	rm -rf "$(INSTALL)"
 	cp -R "$(APP)" "$(INSTALL)"
-	xattr -cr "$(INSTALL)" || true
-	codesign --force --deep --sign - "$(INSTALL)"
+	if [ "$$(uname)" = "Darwin" ]; then xattr -cr "$(INSTALL)" || true; codesign --force --deep --sign - "$(INSTALL)"; fi
 
-test: build
-	$(BIN) self-test
+# swift test does not run vpn_ctl.sh switch. HUANXIAN_FORBID_SWITCH is a second latch.
+test:
+	HUANXIAN_FORBID_SWITCH=1 swift test
+	if [ "$$(uname)" = "Darwin" ]; then $(MAKE) build; fi
 
 detect: build
-	$(BIN) detect
+	HUANXIAN_FORBID_SWITCH=1 $(BIN) detect
 
 open: install
 	open "$(INSTALL)"

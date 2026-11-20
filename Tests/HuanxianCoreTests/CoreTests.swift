@@ -1,0 +1,275 @@
+import Foundation
+import XCTest
+@testable import HuanxianCore
+
+final class ParseTests: XCTestCase {
+    func testParseKVAndTitle() {
+        let sample = """
+        ACTIVE=shadowrocket
+        PROXY=http://127.0.0.1:1082
+        API=http://127.0.0.1:9090
+        HEALTHY=1
+        ALT_CLIENT=none
+        ALT_PROXY=
+        SYS_PROXY=http://127.0.0.1:1082
+        CLASH_LISTEN=http://127.0.0.1:7890
+        SR_LISTEN=http://127.0.0.1:1082
+        JL_LISTEN=
+        DETAIL=system_proxy
+        """
+        let fields = DetectText.parseKV(sample)
+        XCTAssertEqual(fields["ACTIVE"], "shadowrocket")
+        XCTAssertEqual(fields["ALT_PROXY"], "")
+        XCTAssertEqual(DetectText.title(for: fields), "换线·通")
+        var down = fields
+        down["HEALTHY"] = "0"
+        XCTAssertEqual(DetectText.title(for: down), "换线·断")
+        XCTAssertEqual(DetectText.title(for: [:]), "换线·断")
+        let noisy = "[2026-11-19 02:15:40] detect ACTIVE=clash\nACTIVE=jilianyun\nHEALTHY=1\n"
+        XCTAssertEqual(DetectText.parseKV(noisy)["ACTIVE"], "jilianyun")
+        XCTAssertNil(DetectText.parseKV("# ACTIVE=clash\n")["ACTIVE"])
+    }
+
+    func testSwitchWhitelistAndPorts() {
+        XCTAssertEqual(Line.switchArgs(for: "clash"), ["switch", "clash"])
+        XCTAssertEqual(Line.switchArgs(for: "shadowrocket"), ["switch", "shadowrocket"])
+        XCTAssertEqual(Line.switchArgs(for: "jilianyun"), ["switch", "jilianyun"])
+        XCTAssertNil(Line.switchArgs(for: "heal"))
+        XCTAssertNil(Line.switchArgs(for: "clash; rm"))
+        XCTAssertNil(Line.switchArgs(for: "Clash"))
+        XCTAssertEqual(Line.allCases.count, 3)
+        XCTAssertEqual(Line.shadowrocket.proxyPort, 1082)
+        XCTAssertEqual(Line.clash.proxyPort, 7890)
+        XCTAssertEqual(Line.clash.apiPort, 9090)
+        XCTAssertEqual(Line.jilianyun.proxyPort, 7892)
+        XCTAssertEqual(Line.next(after: "shadowrocket"), .clash)
+        XCTAssertEqual(Line.next(after: "jilianyun"), .shadowrocket)
+        XCTAssertEqual(Line.next(after: "nope"), .shadowrocket)
+        XCTAssertTrue(CtlPath.resolve(env: [:], home: "/Users/apple").hasSuffix("vpn_ctl.sh"))
+        XCTAssertEqual(CtlPath.resolve(env: ["VPN_CTL": "/tmp/fake.sh"], home: "/Users/apple"), "/tmp/fake.sh")
+    }
+
+    func testDefaultsAreOff() {
+        XCTAssertFalse(AppConfig.default.autoSwitchEnabled)
+        XCTAssertFalse(AppConfig.default.apiEnabled)
+        XCTAssertFalse(AppConfig.default.externalAIEnabled)
+        XCTAssertFalse(AppConfig.default.launchAtLogin)
+        XCTAssertEqual(AppConfig.default.apiPort, 12721)
+        XCTAssertEqual(AppConfig.default.debounceFailures, 2)
+        XCTAssertEqual(AppConfig.default.cooldownSeconds, 90)
+        XCTAssertTrue(AutoRule.summary.contains("90"))
+        XCTAssertTrue(AutoRule.summary.contains("127.0.0.1"))
+        XCTAssertTrue(AutoRule.summary.contains("switch"))
+    }
+}
+
+final class PolicyTests: XCTestCase {
+    private func input(
+        enabled: Bool = true,
+        active: String = "clash",
+        healthy: Bool = false,
+        down: Int = 2,
+        cooldown: Int = 0,
+        probes: [ProbeSample] = [],
+        fresh: Bool = true,
+        recommended: String? = nil,
+        pending: Bool = false
+    ) -> PolicyInput {
+        PolicyInput(
+            autoEnabled: enabled,
+            active: active,
+            healthy: healthy,
+            consecutiveDown: down,
+            debounceFailures: 2,
+            cooldownRemaining: cooldown,
+            probes: probes,
+            probesAreFresh: fresh,
+            recommended: recommended,
+            preferSlackMs: 80,
+            manualPending: pending
+        )
+    }
+
+    func testGates() {
+        XCTAssertEqual(AutoPolicy.decide(input(enabled: false)), .hold("自动换线已关闭"))
+        XCTAssertEqual(AutoPolicy.decide(input(healthy: true)), .hold("当前线路正常"))
+        XCTAssertEqual(AutoPolicy.decide(input(down: 1)), .waitDebounce(have: 1, need: 2))
+        XCTAssertEqual(AutoPolicy.decide(input(cooldown: 40)), .cooldown(remaining: 40))
+        XCTAssertEqual(AutoPolicy.decide(input(pending: true)), .hold("手动切换优先"))
+        XCTAssertEqual(AutoPolicy.decide(input(fresh: false)), .needProbes)
+        if case .noCandidate = AutoPolicy.decide(input()) {} else { XCTFail("expected no candidate") }
+    }
+
+    func testPicksLowestThenRecommendationWithinSlack() {
+        let probes = [
+            sample("clash", ms: 100),
+            sample("shadowrocket", ms: 170),
+            sample("jilianyun", ms: nil, reachable: false),
+        ]
+        let fastest = AutoPolicy.decide(input(active: "jilianyun", probes: probes))
+        guard case .switchTo(let client, _) = fastest else { return XCTFail("\(fastest)") }
+        XCTAssertEqual(client, "clash")
+
+        let preferred = AutoPolicy.decide(input(active: "jilianyun", probes: probes, recommended: "shadowrocket"))
+        guard case .switchTo(let picked, let reason) = preferred else { return XCTFail("\(preferred)") }
+        XCTAssertEqual(picked, "shadowrocket")
+        XCTAssertTrue(reason.contains("分析首选"))
+
+        let tooSlow = [
+            sample("clash", ms: 100),
+            sample("shadowrocket", ms: 190),
+        ]
+        let fallback = AutoPolicy.decide(input(active: "jilianyun", probes: tooSlow, recommended: "shadowrocket"))
+        guard case .switchTo(let again, _) = fallback else { return XCTFail("\(fallback)") }
+        XCTAssertEqual(again, "clash")
+
+        let same = AutoPolicy.decide(input(active: "clash", probes: [sample("clash", ms: 80)]))
+        if case .noCandidate = same {} else { XCTFail("\(same)") }
+    }
+
+    func testExternalGuard() {
+        let down = sample("jilianyun", ms: nil, reachable: false)
+        let blocked = ExternalGuard.rejection(
+            source: .cli,
+            client: "jilianyun",
+            active: "clash",
+            cooldownRemaining: 12,
+            freshProbe: down
+        )
+        XCTAssertEqual(blocked?.error, "cooldown")
+        let dead = ExternalGuard.rejection(
+            source: .api,
+            client: "jilianyun",
+            active: "clash",
+            cooldownRemaining: 0,
+            freshProbe: down
+        )
+        XCTAssertEqual(dead?.error, "target_down")
+        XCTAssertNil(ExternalGuard.rejection(
+            source: .window,
+            client: "jilianyun",
+            active: "clash",
+            cooldownRemaining: 30,
+            freshProbe: down
+        ))
+        XCTAssertEqual(
+            ExternalGuard.rejection(source: .menu, client: "clash; rm", active: "clash", cooldownRemaining: 0, freshProbe: nil)?.error,
+            "unknown_client"
+        )
+    }
+}
+
+final class AnalyzerTests: XCTestCase {
+    func testPercentileMedianAndP95() {
+        XCTAssertEqual(Analyzer.percentile([10, 20, 30, 40], 0.5), 25)
+        XCTAssertEqual(Analyzer.percentile([10], 0.95), 10)
+    }
+
+    func testRecommendationJitterHourAndDisconnects() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        func at(hour: Int, minute: Int) -> Date {
+            var parts = DateComponents()
+            parts.calendar = calendar
+            parts.timeZone = TimeZone(secondsFromGMT: 0)
+            parts.year = 2026
+            parts.month = 1
+            parts.day = 5
+            parts.hour = hour
+            parts.minute = minute
+            return calendar.date(from: parts)!
+        }
+        var probes: [ProbeSample] = []
+        for minute in 0..<6 {
+            probes.append(sample("shadowrocket", ms: 40, at: at(hour: 9, minute: minute)))
+            probes.append(sample("clash", ms: 300, at: at(hour: 9, minute: minute)))
+        }
+        for minute in 0..<2 {
+            probes.append(sample("clash", ms: 35, at: at(hour: 21, minute: minute)))
+            probes.append(sample("shadowrocket", ms: 200, at: at(hour: 21, minute: minute)))
+        }
+        for offset in 0..<16 {
+            probes.append(sample("jilianyun", ms: offset < 8 ? 10 : 400, at: at(hour: 12, minute: offset)))
+        }
+        for _ in 0..<4 {
+            probes.append(sample("jilianyun", ms: nil, reachable: false, at: at(hour: 12, minute: 30)))
+        }
+        let detects = [
+            DetectRecord(at: at(hour: 9, minute: 0), active: "clash", healthy: true),
+            DetectRecord(at: at(hour: 9, minute: 1), active: "clash", healthy: false),
+            DetectRecord(at: at(hour: 9, minute: 2), active: "clash", healthy: false),
+            DetectRecord(at: at(hour: 10, minute: 0), active: "clash", healthy: true),
+            DetectRecord(at: at(hour: 10, minute: 1), active: "clash", healthy: false),
+        ]
+        let now = at(hour: 22, minute: 0)
+        let report = Analyzer.report(probes: probes, detects: detects, switches: [], now: now, calendar: calendar)
+        XCTAssertEqual(report.recommended, "shadowrocket")
+        XCTAssertTrue(report.jittery.contains("shadowrocket"))
+        XCTAssertEqual(report.lines.first { $0.client == "clash" }?.disconnects, 2)
+        XCTAssertEqual(report.bestByHour.first { $0.hour == 9 }?.client, "shadowrocket")
+        XCTAssertEqual(report.bestByHour.first { $0.hour == 21 }?.client, "clash")
+        XCTAssertTrue(report.anomalies.contains { $0.kind == "jitter" })
+        XCTAssertTrue(report.anomalies.contains { $0.kind == "availability_drop" && $0.client == "jilianyun" })
+        XCTAssertTrue(report.anomalies.contains { $0.kind == "disconnect" })
+        let text = AnalysisText.render(report)
+        XCTAssertTrue(text.contains("首选：小火箭"))
+        XCTAssertTrue(text.contains("断线"))
+    }
+
+    func testEmptyReport() {
+        let report = Analyzer.report(probes: [], detects: [], switches: [], now: Date(timeIntervalSince1970: 1_700_000_000))
+        XCTAssertNil(report.recommended)
+        XCTAssertTrue(report.reasons.joined().contains("还没有足够的测速记录"))
+    }
+}
+
+final class RunnerTests: XCTestCase {
+    func testForbidSwitchDoesNotExecuteScript() throws {
+        let dir = makeTempDir()
+        let marker = dir.appendingPathComponent("called").path
+        let script = dir.appendingPathComponent("vpn_ctl.sh")
+        try "#!/bin/sh\necho called > \(marker)\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let runner = ProcessCtlRunner(scriptPath: script.path, forbidSwitch: true)
+        let result = runner.run(["switch", "clash"])
+        XCTAssertEqual(result.code, 126)
+        XCTAssertTrue(result.stderr.contains("forbidden"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
+        XCTAssertEqual(runner.run(["switch", "clash; rm"]).code, 126)
+        XCTAssertEqual(runner.run(["rm", "-rf"]).code, 2)
+    }
+
+    func testDetectDoesNotPassSwitch() throws {
+        let dir = makeTempDir()
+        let log = dir.appendingPathComponent("calls")
+        let script = dir.appendingPathComponent("vpn_ctl.sh")
+        let body = """
+        #!/bin/sh
+        echo "$@" >> \(log.path)
+        if [ "$1" = "switch" ]; then
+          exit 9
+        fi
+        echo ACTIVE=shadowrocket
+        echo HEALTHY=1
+        """
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let runner = ProcessCtlRunner(scriptPath: script.path, forbidSwitch: false)
+        let result = CLIMain.run(["detect"], paths: AppPaths(root: dir), env: ["VPN_CTL": script.path], runner: runner)
+        XCTAssertEqual(result.code, 0)
+        XCTAssertTrue(result.body.contains("ACTIVE=shadowrocket"))
+        XCTAssertTrue(result.body.contains("当前客户端=shadowrocket"))
+        XCTAssertTrue(result.body.contains("状态=通"))
+        let calls = try String(contentsOf: log, encoding: .utf8)
+        XCTAssertEqual(calls.trimmingCharacters(in: .whitespacesAndNewlines), "detect")
+        XCTAssertFalse(calls.contains("switch"))
+    }
+
+    func testDefaultInitHonorsForbidEnvironment() {
+        setenv("HUANXIAN_FORBID_SWITCH", "1", 1)
+        let runner = ProcessCtlRunner()
+        let result = runner.run(["switch", "shadowrocket"])
+        XCTAssertEqual(result.code, 126)
+        XCTAssertFalse(result.stdout.contains("switch"))
+    }
+}

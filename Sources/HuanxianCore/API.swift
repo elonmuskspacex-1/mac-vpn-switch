@@ -1,0 +1,157 @@
+import Foundation
+
+public struct LineStatus: Codable, Equatable {
+    public var id: String
+    public var label: String
+    public var port: Int
+    public var apiPort: Int?
+    public var active: Bool
+    public var latencyMs: Int?
+    public var reachable: Bool?
+    public var probedAt: Date?
+
+    public init(
+        id: String,
+        label: String,
+        port: Int,
+        apiPort: Int?,
+        active: Bool,
+        latencyMs: Int?,
+        reachable: Bool?,
+        probedAt: Date?
+    ) {
+        self.id = id
+        self.label = label
+        self.port = port
+        self.apiPort = apiPort
+        self.active = active
+        self.latencyMs = latencyMs
+        self.reachable = reachable
+        self.probedAt = probedAt
+    }
+}
+
+public struct AppSnapshot: Codable, Equatable {
+    public var ok: Bool
+    public var title: String
+    public var active: String
+    public var activeLabel: String
+    public var healthy: Bool
+    public var proxy: String
+    public var busy: Bool
+    public var autoSwitch: Bool
+    public var apiEnabled: Bool
+    public var apiPort: Int
+    public var apiMessage: String
+    public var hotkeyEnabled: Bool
+    public var launchAtLogin: Bool
+    public var externalAIEnabled: Bool
+    public var externalAIEndpoint: String
+    public var cooldownRemainingSeconds: Int
+    public var consecutiveDown: Int
+    public var detectIntervalSeconds: Double
+    public var lines: [LineStatus]
+    public var lastOutput: String
+    public var autoExplanation: String
+    public var detail: String
+}
+
+public struct SwitchAttempt: Codable, Equatable {
+    public var ok: Bool
+    public var error: String?
+    public var message: String
+    public var retryAfterSeconds: Int?
+    public var log: SwitchLogEntry?
+    public var status: AppSnapshot
+}
+
+public struct MetricsDump: Codable, Equatable {
+    public var ok: Bool
+    public var probes: [ProbeSample]
+    public var detects: [DetectRecord]
+    public var switches: [SwitchLogEntry]
+}
+
+public struct AnalyzeEnvelope: Codable, Equatable {
+    public var ok: Bool
+    public var report: AnalysisReport
+}
+
+public struct LogEnvelope: Codable, Equatable {
+    public var ok: Bool
+    public var logs: [SwitchLogEntry]
+    public var text: String
+}
+
+public struct AppEvent: Equatable {
+    public var title: String
+    public var body: String
+    public var key: String
+
+    public init(title: String, body: String, key: String) {
+        self.title = title
+        self.body = body
+        self.key = key
+    }
+}
+
+public enum APIRouter {
+    public static func response(to request: HTTPRequest, engine: Engine, token: String) -> HTTPResponse {
+        let presented = bearer(request.headers["authorization"])
+        guard let presented, TokenStore.equals(presented, token) else {
+            return .message(401, error: "unauthorized", message: "需要本机令牌")
+        }
+        let source = externalSource(request.headers["x-huanxian-source"])
+        switch (request.method, request.path) {
+        case ("GET", "/v1/status"):
+            return .json(200, engine.snapshot())
+        case ("POST", "/v1/speedtest"):
+            return .json(200, engine.speedtest().0)
+        case ("POST", "/v1/switch"):
+            guard let client = jsonString(request.body, key: "client") else {
+                return .message(400, error: "bad_request", message: "需要 client")
+            }
+            return .json(200, engine.switchLine(client, source: source, reason: nil))
+        case ("GET", "/v1/logs"):
+            let limit = Int(request.query["limit"] ?? "") ?? 100
+            let logs = engine.recentLogs(limit: limit)
+            return .json(200, LogEnvelope(ok: true, logs: logs, text: LogText.render(logs)))
+        case ("POST", "/v1/auto"):
+            guard let enabled = jsonBool(request.body, key: "enabled") else {
+                return .message(400, error: "bad_request", message: "需要 enabled")
+            }
+            return .json(200, engine.setAuto(enabled))
+        case ("GET", "/v1/analyze"):
+            return .json(200, AnalyzeEnvelope(ok: true, report: engine.analyze()))
+        case ("GET", "/v1/metrics"):
+            let limit = Int(request.query["limit"] ?? "") ?? 200
+            return .json(200, engine.metrics(limit: limit))
+        default:
+            return .message(404, error: "not_found", message: "未知路径")
+        }
+    }
+
+    static func bearer(_ header: String?) -> String? {
+        guard let header else { return nil }
+        let parts = header.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+        guard parts.count == 2, parts[0].lowercased() == "bearer" else { return nil }
+        return String(parts[1])
+    }
+
+    static func externalSource(_ header: String?) -> SwitchOrigin {
+        if header?.lowercased() == "cli" { return .cli }
+        return .api
+    }
+
+    private static func jsonObject(_ body: Data) -> [String: Any]? {
+        try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+    }
+
+    private static func jsonString(_ body: Data, key: String) -> String? {
+        jsonObject(body)?[key] as? String
+    }
+
+    private static func jsonBool(_ body: Data, key: String) -> Bool? {
+        jsonObject(body)?[key] as? Bool
+    }
+}

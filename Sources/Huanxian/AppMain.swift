@@ -1,0 +1,337 @@
+import Foundation
+import HuanxianCore
+
+#if canImport(AppKit)
+import AppKit
+
+@main
+enum Main {
+    static func main() {
+        let args = Array(CommandLine.arguments.dropFirst())
+        if !args.isEmpty {
+            let result = CLIMain.run(args)
+            FileHandle.standardOutput.write(Data(result.body.utf8))
+            exit(result.code)
+        }
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        app.run()
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private var statusItem: NSStatusItem!
+    private let menu = NSMenu()
+    private let engine: Engine
+    private let windowController: MainWindowController
+    private let hotkeys = HotkeyCenter()
+    private var server: LocalAPIServer?
+    private var timer: Timer?
+
+    override init() {
+        let runner = ProcessCtlRunner()
+        let config = AppConfig.load(from: AppPaths.resolve().config)
+        let prober = HTTPProxyProber(
+            targetHost: config.probeTargetHost,
+            targetPort: config.probeTargetPort,
+            path: config.probePath
+        )
+        engine = Engine(runner: runner, prober: prober, paths: AppPaths.resolve())
+        windowController = MainWindowController()
+        super.init()
+        wireWindow()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        MacNotifications.prepare()
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.button?.title = "换线·…"
+        menu.delegate = self
+        statusItem.menu = menu
+        hotkeys.onFire = { [weak self] in self?.cycle() }
+        applyHotkey(engine.snapshot().hotkeyEnabled)
+        if engine.snapshot().apiEnabled { restartServer() }
+        tick()
+        let interval = engine.snapshot().detectIntervalSeconds
+        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            self?.tick()
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        timer?.invalidate()
+        hotkeys.setEnabled(false)
+        server?.stop()
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        fill(menu)
+    }
+
+    private func wireWindow() {
+        windowController.onSpeedtest = { [weak self] in self?.speedtest() }
+        windowController.onRefresh = { [weak self] in self?.refresh() }
+        windowController.onSwitch = { [weak self] id in self?.switchLine(id, source: .window) }
+        windowController.onAuto = { [weak self] on in
+            guard let self else { return }
+            _ = self.engine.setAuto(on)
+            self.render()
+        }
+        windowController.onLaunch = { [weak self] on in self?.setLaunch(on) }
+        windowController.onHotkey = { [weak self] on in
+            guard let self else { return }
+            _ = self.engine.setHotkey(on)
+            self.applyHotkey(on)
+            self.render()
+        }
+        windowController.onAPI = { [weak self] on in
+            guard let self else { return }
+            _ = self.engine.setAPIEnabled(on)
+            self.restartServer()
+            self.render()
+        }
+        windowController.onPort = { [weak self] port in
+            guard let self else { return }
+            if let error = self.engine.setAPIPort(port) {
+                self.engine.setAPIMessage(error)
+            } else if self.engine.snapshot().apiEnabled {
+                self.restartServer()
+            }
+            self.render()
+        }
+        windowController.onExternal = { [weak self] enabled, endpoint, model in
+            guard let self else { return }
+            if let error = self.engine.setExternalAI(enabled: enabled, endpoint: endpoint, model: model) {
+                self.engine.setAPIMessage(error)
+            }
+            self.render()
+        }
+        windowController.onAnalyze = { [weak self] in self?.analyze() }
+        windowController.onCopyLogs = { [weak self] in self?.copy(self?.engine.logsText() ?? "") }
+        windowController.onCopyAnalysis = { [weak self] in
+            guard let self else { return }
+            self.copy(AnalysisText.render(self.engine.ruleReport()))
+        }
+        windowController.onCopyOutput = { [weak self] in self?.copy(self?.engine.snapshot().lastOutput ?? "") }
+        windowController.onCopyToken = { [weak self] in self?.copy(self?.engine.apiToken() ?? "") }
+        windowController.onOpen = { [weak self] in self?.showWindow() }
+    }
+
+    private func fill(_ menu: NSMenu) {
+        let snap = engine.snapshot()
+        menu.removeAllItems()
+        let open = NSMenuItem(title: "打开主窗口", action: #selector(showWindow), keyEquivalent: "o")
+        open.target = self
+        menu.addItem(open)
+        menu.addItem(.separator())
+        let head = NSMenuItem(title: statusLine(snap), action: nil, keyEquivalent: "")
+        head.isEnabled = false
+        menu.addItem(head)
+        menu.addItem(.separator())
+        for line in snap.lines {
+            let item = NSMenuItem(title: line.label, action: #selector(menuSwitch(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = line.id
+            item.state = line.active ? .on : .off
+            item.isEnabled = !snap.busy
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        let speed = NSMenuItem(title: "测速", action: #selector(menuSpeed), keyEquivalent: "")
+        speed.target = self
+        speed.isEnabled = !snap.busy
+        menu.addItem(speed)
+        let refreshItem = NSMenuItem(title: "刷新", action: #selector(menuRefresh), keyEquivalent: "r")
+        refreshItem.target = self
+        refreshItem.isEnabled = !snap.busy
+        menu.addItem(refreshItem)
+        let auto = NSMenuItem(title: "自动换线", action: #selector(menuAuto), keyEquivalent: "")
+        auto.target = self
+        auto.state = snap.autoSwitch ? .on : .off
+        menu.addItem(auto)
+        menu.addItem(.separator())
+        let copyOutput = NSMenuItem(title: "复制上次输出", action: #selector(menuCopyOutput), keyEquivalent: "")
+        copyOutput.target = self
+        copyOutput.isEnabled = !snap.lastOutput.isEmpty
+        menu.addItem(copyOutput)
+        let copyLogs = NSMenuItem(title: "复制切换记录", action: #selector(menuCopyLogs), keyEquivalent: "")
+        copyLogs.target = self
+        menu.addItem(copyLogs)
+        menu.addItem(.separator())
+        let quit = NSMenuItem(title: "退出", action: #selector(quit), keyEquivalent: "q")
+        quit.target = self
+        menu.addItem(quit)
+    }
+
+    private func statusLine(_ snap: AppSnapshot) -> String {
+        if snap.proxy.isEmpty { return "当前 \(snap.activeLabel)" }
+        return "当前 \(snap.activeLabel)  \(snap.proxy)"
+    }
+
+    private func tick() {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let (snap, events) = self.engine.tick()
+            DispatchQueue.main.async {
+                MacNotifications.deliver(events)
+                self.applyTitle(snap)
+                self.render(snap)
+            }
+        }
+    }
+
+    private func refresh() {
+        statusItem.button?.title = "换线·…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let (snap, events) = self.engine.refresh()
+            DispatchQueue.main.async {
+                MacNotifications.deliver(events)
+                self.applyTitle(snap)
+                self.render(snap)
+            }
+        }
+    }
+
+    private func speedtest() {
+        statusItem.button?.title = "换线·测"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let (snap, _) = self.engine.speedtest()
+            DispatchQueue.main.async {
+                self.applyTitle(snap)
+                self.render(snap)
+            }
+        }
+    }
+
+    private func analyze() {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let report = self.engine.analyze()
+            let snap = self.engine.snapshot()
+            DispatchQueue.main.async {
+                self.render(snap, analysis: AnalysisText.render(report))
+            }
+        }
+    }
+
+    private func switchLine(_ id: String, source: SwitchOrigin) {
+        statusItem.button?.title = "换线·切"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let attempt = self.engine.switchLine(id, source: source, reason: nil)
+            DispatchQueue.main.async {
+                if source == .hotkey || source == .cli || source == .api || source == .auto, attempt.ok {
+                    MacNotifications.deliver([
+                        AppEvent(title: "换线", body: attempt.message, key: "switched"),
+                    ])
+                }
+                self.applyTitle(attempt.status)
+                self.render(attempt.status)
+            }
+        }
+    }
+
+    private func cycle() {
+        statusItem.button?.title = "换线·切"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let attempt = self.engine.cycle(source: .hotkey)
+            DispatchQueue.main.async {
+                if attempt.ok {
+                    MacNotifications.deliver([AppEvent(title: "换线", body: attempt.message, key: "switched")])
+                }
+                self.applyTitle(attempt.status)
+                self.render(attempt.status)
+            }
+        }
+    }
+
+    private func render(_ snap: AppSnapshot? = nil, analysis: String? = nil) {
+        let snap = snap ?? engine.snapshot()
+        applyTitle(snap)
+        let report = analysis ?? AnalysisText.render(engine.ruleReport())
+        windowController.render(snap, analysis: report, logs: engine.logsText(), tokenPath: engine.paths.token.path)
+    }
+
+    private func applyTitle(_ snap: AppSnapshot) {
+        statusItem.button?.title = snap.title
+    }
+
+    private func applyHotkey(_ enabled: Bool) {
+        hotkeys.setEnabled(enabled)
+        windowController.hotkeyMessage = enabled ? (hotkeys.lastError ?? HotkeySpec.summary) : "全局快捷键已关闭"
+    }
+
+    private func restartServer() {
+        server?.stop()
+        server = nil
+        let snap = engine.snapshot()
+        guard snap.apiEnabled else { return }
+        let token = engine.apiToken()
+        let owned = engine
+        let api = LocalAPIServer { [weak self] request in
+            let response = APIRouter.response(to: request, engine: owned, token: token)
+            DispatchQueue.main.async { self?.render() }
+            return response
+        }
+        do {
+            let bound = try api.start(port: snap.apiPort)
+            server = api
+            engine.setAPIMessage("外部控制监听 127.0.0.1:\(bound.port)，令牌不在界面上明文显示")
+        } catch {
+            engine.setAPIMessage("外部控制启动失败：\(error)")
+        }
+    }
+
+    private func setLaunch(_ on: Bool) {
+        let binary = Bundle.main.executablePath ?? ""
+        let message = MacLoginItem.apply(enabled: on, binary: binary)
+        _ = engine.setLaunchAtLogin(on)
+        windowController.launchMessage = message
+        render()
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    @objc private func showWindow() {
+        render()
+        windowController.show()
+    }
+
+    @objc private func menuSwitch(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        switchLine(id, source: .menu)
+    }
+
+    @objc private func menuSpeed() { speedtest() }
+    @objc private func menuRefresh() { refresh() }
+    @objc private func menuAuto() {
+        let on = !engine.snapshot().autoSwitch
+        _ = engine.setAuto(on)
+        render()
+    }
+    @objc private func menuCopyOutput() { copy(engine.snapshot().lastOutput) }
+    @objc private func menuCopyLogs() { copy(engine.logsText()) }
+    @objc private func quit() { NSApp.terminate(nil) }
+}
+
+#else
+
+@main
+enum Main {
+    static func main() {
+        let args = Array(CommandLine.arguments.dropFirst())
+        let result = CLIMain.run(args)
+        FileHandle.standardOutput.write(Data(result.body.utf8))
+        exit(result.code)
+    }
+}
+
+#endif
