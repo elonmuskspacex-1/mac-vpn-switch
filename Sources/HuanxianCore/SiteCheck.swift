@@ -117,6 +117,54 @@ private final class ResultBox {
     var status: Int?
 }
 
+public final class ClashSubscriptionWorker: SubscriptionApplying {
+    public init() {}
+
+    public func refreshClashProvider(port: Int, provider: String) -> String? {
+        guard (1...65535).contains(port) else { return "API 端口无效" }
+        guard let encoded = provider.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "http://127.0.0.1:\(port)/providers/proxies/\(encoded)") else {
+            return "地址无效"
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "PUT"
+        request.timeoutInterval = 20
+        let semaphore = DispatchSemaphore(value: 0)
+        let box = ResultBox()
+        URLSession.shared.dataTask(with: request) { _, response, error in
+            if let error {
+                box.message = error.localizedDescription
+            } else if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                box.message = "mihomo 订阅刷新 HTTP \(http.statusCode)。若接口要求密钥，把它放在应用支持目录的 clash.secret，不要写进仓库。"
+            } else {
+                box.data = Data()
+            }
+            semaphore.signal()
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 21)
+        return box.data == nil ? (box.message ?? "订阅刷新没有响应") : nil
+    }
+
+    public func backupAndWriteProviderURL(configPath: String, provider: String, url: String) -> String? {
+        let original = URL(fileURLWithPath: configPath)
+        guard let text = try? String(contentsOf: original, encoding: .utf8) else { return "读不到 mihomo 配置" }
+        guard let updated = MihomoConfigEdit.replacingProviderURL(yaml: text, provider: provider, url: url) else {
+            return "配置里没有找到这个订阅项"
+        }
+        let backup = original.appendingPathExtension("huanxian-backup")
+        do {
+            if FileManager.default.fileExists(atPath: backup.path) {
+                try FileManager.default.removeItem(at: backup)
+            }
+            try FileManager.default.copyItem(at: original, to: backup)
+            try updated.write(to: original, atomically: true, encoding: .utf8)
+        } catch {
+            return "写入配置前的备份失败"
+        }
+        return nil
+    }
+}
+
 public final class ProxySiteChecker: SiteChecking {
     public init() {}
 

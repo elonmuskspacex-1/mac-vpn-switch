@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let engine: Engine
     private let windowController: MainWindowController
     private let selectionController = SelectionWindowController()
+    private let accountController = AccountWindowController()
     private let hotkeys = HotkeyCenter()
     private var server: LocalAPIServer?
     private var timer: Timer?
@@ -41,7 +42,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             targetPort: config.probeTargetPort,
             path: config.probePath
         )
-        engine = Engine(scripts: runner, prober: prober, paths: AppPaths.resolve(), sites: ProxySiteChecker())
+        engine = Engine(
+            scripts: runner,
+            prober: prober,
+            paths: AppPaths.resolve(),
+            sites: ProxySiteChecker(),
+            secrets: KeychainSecretStore(),
+            subscription: ClashSubscriptionWorker(),
+            login: AccessibilityLoginFiller()
+        )
         windowController = MainWindowController()
         super.init()
         wireWindow()
@@ -152,6 +161,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         windowController.onOpen = { [weak self] in self?.showWindow() }
+        accountController.loadDisplay = { [weak self] in self?.engine.secretDisplay() ?? [] }
+        accountController.onSave = { [weak self] client, kind, value in
+            self?.engine.saveSecret(client: client, kind: kind, value: value)
+        }
+        accountController.onDelete = { [weak self] client, kind in
+            self?.engine.deleteSecret(client: client, kind: kind)
+        }
+        accountController.onDiscover = { [weak self] in
+            self?.engine.proposeMihomoSubscriptions(home: NSHomeDirectory()) ?? []
+        }
+        accountController.onConfirm = { [weak self] id in
+            self?.engine.confirmProposal(id)
+        }
+        accountController.onRefresh = { [weak self] in
+            self?.engine.refreshSavedSubscriptions() ?? ""
+        }
+        accountController.onRelogin = { [weak self] in
+            self?.engine.relogin("jilianyun") ?? ""
+        }
     }
 
     private func fill(_ menu: NSMenu) {
@@ -163,6 +191,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let pick = NSMenuItem(title: "选择线路", action: #selector(showSelection), keyEquivalent: "")
         pick.target = self
         menu.addItem(pick)
+        let accounts = NSMenuItem(title: "账号与订阅", action: #selector(showAccounts), keyEquivalent: "")
+        accounts.target = self
+        menu.addItem(accounts)
         menu.addItem(.separator())
         let head = NSMenuItem(title: statusLine(snap), action: nil, keyEquivalent: "")
         head.isEnabled = false
@@ -336,6 +367,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func copy(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    @objc private func showAccounts() {
+        accountController.show()
     }
 
     @objc private func showSelection() {

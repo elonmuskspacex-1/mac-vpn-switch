@@ -8,6 +8,9 @@ public final class Engine {
     private let env: [String: String]
     private let transport: InsightTransport
     private let sites: SiteChecking?
+    private let secrets: SecretStoring
+    private let subscription: SubscriptionApplying?
+    private let login: LoginFilling?
     private let lock = NSLock()
     private let op = NSLock()
 
@@ -37,6 +40,10 @@ public final class Engine {
     private var forceSiteCheck = false
     private var checkCompleted = 0
     private var checkTotal = 0
+    private var lastRecoveryAt: Date?
+    private var recovering = false
+    private var proposals: [Int: String] = [:]
+    private var clashProviderName = "default"
 
     public init(
         scripts: ScriptRunning,
@@ -46,7 +53,10 @@ public final class Engine {
         env: [String: String]? = nil,
         transport: InsightTransport? = nil,
         vpnCtlPath: String? = nil,
-        sites: SiteChecking? = nil
+        sites: SiteChecking? = nil,
+        secrets: SecretStoring? = nil,
+        subscription: SubscriptionApplying? = nil,
+        login: LoginFilling? = nil
     ) {
         self.scripts = scripts
         self.prober = prober
@@ -55,6 +65,9 @@ public final class Engine {
         self.env = env ?? ProcessInfo.processInfo.environment
         self.transport = transport ?? URLSessionInsightTransport()
         self.sites = sites
+        self.secrets = secrets ?? MemorySecretStore()
+        self.subscription = subscription
+        self.login = login
         FileStore.ensureDirectory(paths.root)
         let scriptPath = vpnCtlPath ?? CtlPath.resolve(env: self.env, home: NSHomeDirectory())
         self.clients = ClientCatalog.loadOrCreate(at: paths.clients, vpnCtlPath: scriptPath)
@@ -857,8 +870,18 @@ public final class Engine {
         switch action {
         case .hold:
             return []
-        case .notify(let text), .retestSoon(let text):
+        case .notify(let text):
             return [AppEvent(title: "换线", body: text, key: "health")]
+        case .retestSoon(let text):
+            var events = [AppEvent(title: "换线", body: text, key: "health")]
+            if !recovering, let recovery = attemptRecovery(now: clock()) {
+                events.append(recovery)
+                recovering = true
+                withLock { forceSiteCheck = true }
+                events.append(contentsOf: runHealthHoldingOp())
+                recovering = false
+            }
+            return events
         case .switchTo(let key, let reason):
             let previousID = withLock { currentSummaryUnlocked().id }
             let previousScore = withLock { scoreHistory[previousID]?.last }
@@ -891,6 +914,101 @@ public final class Engine {
             scoreHistory[client.id] = history
         }
         return card
+    }
+
+    public func secretPresence() -> [SecretPresence] {
+        SecretBook.presence(store: secrets)
+    }
+
+    public func secretDisplay() -> [SecretDisplay] {
+        SecretBook.display(store: secrets)
+    }
+
+    public func saveSecret(client: String, kind: SecretKind, value: String) -> String? {
+        SecretBook.save(store: secrets, client: client, kind: kind, value: value)
+    }
+
+    public func deleteSecret(client: String, kind: SecretKind) -> String? {
+        SecretBook.delete(store: secrets, client: client, kind: kind)
+    }
+
+    public func proposeMihomoSubscriptions(home: String) -> [SubscriptionProposal] {
+        var found: [String] = []
+        for path in MihomoConfigLocations.candidates(home: home) {
+            guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { continue }
+            for url in ProviderURLScan.subscriptionURLs(in: text) where !found.contains(url) {
+                found.append(url)
+            }
+        }
+        proposals = [:]
+        return found.enumerated().map { index, url in
+            proposals[index] = url
+            return SubscriptionProposal(id: index, mask: SecretMask.subscription(url))
+        }
+    }
+
+    public func confirmProposal(_ id: Int) -> String? {
+        guard let url = proposals[id] else { return "没有待确认的订阅" }
+        let error = SecretBook.save(store: secrets, client: "clash", kind: .subscription, value: url)
+        if error == nil { proposals[id] = nil }
+        return error
+    }
+
+    public func refreshSavedSubscriptions() -> String {
+        attemptRecovery(now: clock(), ignoreCooldown: true)?.body ?? "没有已保存的订阅可更新"
+    }
+
+    public func relogin(_ client: String) -> String {
+        guard client == "jilianyun" || client == "shadowrocket" else {
+            return "这个客户端没有登录填写"
+        }
+        guard let account = SecretAccount.key(client: client, kind: .username),
+              let passwordAccount = SecretAccount.key(client: client, kind: .password),
+              let username = secrets.load(account: account),
+              let password = secrets.load(account: passwordAccount) else {
+            return "请到账号与订阅里填写账号和密码"
+        }
+        guard let login else { return "当前环境不能填写登录窗口" }
+        if !login.isTrusted() {
+            return "请在系统设置的辅助功能里允许换线，然后再试一次"
+        }
+        if let error = login.fill(client: client, username: username, password: password) {
+            return "重新登录失败。请到账号与订阅里重新填写，新的内容会覆盖旧的。"
+                + (error.isEmpty ? "" : " \(error)")
+        }
+        return "已把保存的账号密码填进登录窗口"
+    }
+
+    private func attemptRecovery(now: Date, ignoreCooldown: Bool = false) -> AppEvent? {
+        let cards = withLock { latestCardsUnlocked() }
+        let allDown = !cards.isEmpty && cards.allSatisfy { $0.score < 60 }
+        let authExpired = withLock { observations.values.contains { $0.output.contains("AUTH=expired") } }
+        let localUp = withLock { localNetworkUp }
+        let last = withLock { lastRecoveryAt }
+        if !ignoreCooldown && !RecoveryPolicy.shouldAttempt(
+            allDown: allDown,
+            localUp: localUp,
+            authExpired: authExpired,
+            lastAttempt: last,
+            now: now
+        ) {
+            return nil
+        }
+        withLock { lastRecoveryAt = now }
+        if secrets.contains(account: SecretAccount.key(client: "clash", kind: .subscription) ?? "") {
+            if let subscription {
+                if let error = subscription.refreshClashProvider(port: 9090, provider: clashProviderName) {
+                    return AppEvent(title: "换线", body: "更新订阅失败。请到账号与订阅里重新填写。\(error)", key: "subscription")
+                }
+                return AppEvent(title: "换线", body: "已更新 mihomo 订阅，正在重新检测。", key: "subscription")
+            }
+            return AppEvent(title: "换线", body: "已保存 mihomo 订阅，但当前环境不能替它刷新。请到客户端里更新。", key: "subscription")
+        }
+        if authExpired {
+            let message = relogin("jilianyun")
+            return AppEvent(title: "换线", body: message, key: "relogin")
+        }
+        return AppEvent(title: "换线", body: "线路都不通。若订阅或登录过期，请到账号与订阅里重新填写。", key: "subscription")
     }
 
     private func latestCardsUnlocked() -> [Scorecard] {

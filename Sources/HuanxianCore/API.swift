@@ -110,6 +110,16 @@ public struct AnalyzeEnvelope: Codable, Equatable {
     public var report: AnalysisReport
 }
 
+public struct SecretStatusEnvelope: Codable, Equatable {
+    public var ok: Bool
+    public var items: [SecretPresence]
+}
+
+public struct PlainMessage: Codable, Equatable {
+    public var ok: Bool
+    public var message: String
+}
+
 public struct ClientListEnvelope: Codable, Equatable {
     public var ok: Bool
     public var clients: [ClientSpec]
@@ -181,6 +191,13 @@ public enum APIRouter {
         case ("GET", "/v1/metrics"):
             let limit = Int(request.query["limit"] ?? "") ?? 200
             return .json(200, engine.metrics(limit: limit))
+        case ("GET", "/v1/secrets"):
+            return .json(200, SecretStatusEnvelope(ok: true, items: engine.secretPresence()))
+        case ("POST", "/v1/secrets/refresh"):
+            return .json(200, PlainMessage(ok: true, message: engine.refreshSavedSubscriptions()))
+        case ("POST", "/v1/secrets/relogin"):
+            let client = jsonString(request.body, key: "client") ?? "jilianyun"
+            return .json(200, PlainMessage(ok: true, message: engine.relogin(client)))
         case ("GET", "/v1/clients"):
             return .json(200, ClientListEnvelope(ok: true, clients: engine.currentClients()))
         case ("POST", "/v1/detect"):

@@ -1,6 +1,6 @@
 ---
 name: huanxian
-description: 查询和控制本机「换线」App（小火箭、mihomo、极连云）。用命令行查状态、测速、切换、看日志、开关自动换线、读取分析。不要调用 vpn_ctl.sh switch，不要读取订阅。
+description: 查询和控制本机「换线」App（小火箭、mihomo、极连云）。用命令行查状态、测速、切换、看日志、开关自动换线、读取分析、查看订阅是否已保存、触发更新订阅或重新登录。不要读取订阅和密码，不要调用 vpn_ctl.sh switch。
 ---
 
 # 换线
@@ -30,6 +30,9 @@ description: 查询和控制本机「换线」App（小火箭、mihomo、极连�
 ~/Applications/换线.app/Contents/MacOS/huanxian check
 ~/Applications/换线.app/Contents/MacOS/huanxian pin clash
 ~/Applications/换线.app/Contents/MacOS/huanxian pin off
+~/Applications/换线.app/Contents/MacOS/huanxian secrets
+~/Applications/换线.app/Contents/MacOS/huanxian refresh-sub
+~/Applications/换线.app/Contents/MacOS/huanxian relogin jilianyun
 ~/Applications/换线.app/Contents/MacOS/huanxian switch clash
 ```
 
@@ -49,7 +52,8 @@ description: 查询和控制本机「换线」App（小火箭、mihomo、极连�
 - 外部切换和自动换线共用冷却，默认 90 秒。返回 `error` 为 `cooldown` 时看 `retryAfterSeconds`，到时间再试一次。
 - `target_down` 表示这条线刚刚测速失败，换一条测通的。
 - `speedtest` 和 `metrics` 不会改系统代理。
-- 不要执行 `vpn_ctl.sh switch`，不要读订阅 URL、`vpn.env` 或节点密码。
+- 不要执行 `vpn_ctl.sh switch`，不要读订阅 URL、`vpn.env` 或节点密码。`secrets` 只告诉你有没有保存，不能用来取出内容。
+- 订阅过期或要重新登录时，用 `refresh-sub` 或 `relogin`，不要自己打开钥匙串。
 - 令牌在 `~/Library/Application Support/换线/token`。命令行会自己读。不要把令牌写进技能、仓库或日志。
 - 要自己判断时用 `metrics`。要本机规则的结论时用 `analyze`。
 

@@ -11,6 +11,9 @@ public enum CLICommand: Equatable {
     case clients
     case check
     case pin(String?)
+    case secrets
+    case refreshSubscription
+    case relogin(String)
     case detect(String?)
     case help
 }
@@ -51,6 +54,17 @@ public enum CLIParser {
                 return .failure(CLIParseError(message: "线路 id 不合法"))
             }
             return .success(.pin(args[1]))
+        case "secrets":
+            guard args.count == 1 else { return .failure(CLIParseError(message: usage)) }
+            return .success(.secrets)
+        case "refresh-sub":
+            guard args.count == 1 else { return .failure(CLIParseError(message: usage)) }
+            return .success(.refreshSubscription)
+        case "relogin":
+            guard args.count == 2, SecretAccount.clients.contains(args[1]) else {
+                return .failure(CLIParseError(message: "用法：relogin clash|shadowrocket|jilianyun"))
+            }
+            return .success(.relogin(args[1]))
         case "logs":
             guard args.count == 1 else { return .failure(CLIParseError(message: usage)) }
             return .success(.logs)
@@ -88,6 +102,9 @@ public enum CLIParser {
       huanxian clients
       huanxian check
       huanxian pin <线路 id>|off
+      huanxian secrets
+      huanxian refresh-sub
+      huanxian relogin <clash|shadowrocket|jilianyun>
       huanxian detect [线路 id]
     除 detect 外，这些命令都通过 127.0.0.1 上的本地接口控制正在运行的换线。detect 只读，不改系统代理。
     """
@@ -182,6 +199,12 @@ public enum CLIMain {
             } else {
                 response = call("POST", "/v1/pin", Data("{\"enabled\":false}".utf8))
             }
+        case .secrets:
+            response = call("GET", "/v1/secrets", nil)
+        case .refreshSubscription:
+            response = call("POST", "/v1/secrets/refresh", Data())
+        case .relogin(let client):
+            response = call("POST", "/v1/secrets/relogin", Data("{\"client\":\"\(client)\"}".utf8))
         case .logs:
             response = call("GET", "/v1/logs?limit=100", nil)
         case .auto(let enabled):
