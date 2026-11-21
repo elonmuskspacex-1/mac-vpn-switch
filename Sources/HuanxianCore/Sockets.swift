@@ -41,7 +41,12 @@ enum Sock {
 
     static func tcp() throws -> Int32 {
         prepare()
-        let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        #if canImport(Glibc)
+        let socketType = Int32(SOCK_STREAM.rawValue)
+        #else
+        let socketType = SOCK_STREAM
+        #endif
+        let fd = socket(AF_INET, socketType, 0)
         if fd < 0 { throw SockError.failed("socket") }
         var yes: Int32 = 1
         _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
