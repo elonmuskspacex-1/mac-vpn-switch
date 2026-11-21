@@ -27,6 +27,9 @@ description: 查询和控制本机「换线」App（小火箭、mihomo、极连�
 ~/Applications/换线.app/Contents/MacOS/huanxian logs
 ~/Applications/换线.app/Contents/MacOS/huanxian auto on
 ~/Applications/换线.app/Contents/MacOS/huanxian auto off
+~/Applications/换线.app/Contents/MacOS/huanxian check
+~/Applications/换线.app/Contents/MacOS/huanxian pin clash
+~/Applications/换线.app/Contents/MacOS/huanxian pin off
 ~/Applications/换线.app/Contents/MacOS/huanxian switch clash
 ```
 

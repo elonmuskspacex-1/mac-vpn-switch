@@ -9,6 +9,8 @@ public enum CLICommand: Equatable {
     case analyze
     case metrics
     case clients
+    case check
+    case pin(String?)
     case detect(String?)
     case help
 }
@@ -39,6 +41,16 @@ public enum CLIParser {
         case "clients":
             guard args.count == 1 else { return .failure(CLIParseError(message: usage)) }
             return .success(.clients)
+        case "check":
+            guard args.count == 1 else { return .failure(CLIParseError(message: usage)) }
+            return .success(.check)
+        case "pin":
+            guard args.count == 2 else { return .failure(CLIParseError(message: "用法：pin <线路 id>|off")) }
+            if args[1] == "off" { return .success(.pin(nil)) }
+            guard ClientID.isSafe(args[1]) else {
+                return .failure(CLIParseError(message: "线路 id 不合法"))
+            }
+            return .success(.pin(args[1]))
         case "logs":
             guard args.count == 1 else { return .failure(CLIParseError(message: usage)) }
             return .success(.logs)
@@ -74,6 +86,8 @@ public enum CLIParser {
       huanxian analyze
       huanxian metrics
       huanxian clients
+      huanxian check
+      huanxian pin <线路 id>|off
       huanxian detect [线路 id]
     除 detect 外，这些命令都通过 127.0.0.1 上的本地接口控制正在运行的换线。detect 只读，不改系统代理。
     """
@@ -160,6 +174,14 @@ public enum CLIMain {
             response = call("POST", "/v1/switch", Data("{\"client\":\"\(client)\"}".utf8))
         case .clients:
             response = call("GET", "/v1/clients", nil)
+        case .check:
+            response = call("POST", "/v1/check", Data())
+        case .pin(let client):
+            if let client {
+                response = call("POST", "/v1/pin", Data("{\"client\":\"\(client)\"}".utf8))
+            } else {
+                response = call("POST", "/v1/pin", Data("{\"enabled\":false}".utf8))
+            }
         case .logs:
             response = call("GET", "/v1/logs?limit=100", nil)
         case .auto(let enabled):

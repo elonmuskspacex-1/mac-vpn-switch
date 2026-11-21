@@ -17,6 +17,9 @@ public struct LineStatus: Codable, Equatable {
     public var running: Bool?
     public var scriptOK: Bool
     public var scriptError: String
+    public var score: Int?
+    public var band: String
+    public var averageLatencyMs: Int?
 
     public init(
         id: String,
@@ -34,7 +37,10 @@ public struct LineStatus: Codable, Equatable {
         scriptPath: String = "",
         running: Bool? = nil,
         scriptOK: Bool = true,
-        scriptError: String = ""
+        scriptError: String = "",
+        score: Int? = nil,
+        band: String = "",
+        averageLatencyMs: Int? = nil
     ) {
         self.id = id
         self.label = label
@@ -52,6 +58,9 @@ public struct LineStatus: Codable, Equatable {
         self.running = running
         self.scriptOK = scriptOK
         self.scriptError = scriptError
+        self.score = score
+        self.band = band
+        self.averageLatencyMs = averageLatencyMs
     }
 }
 
@@ -151,6 +160,17 @@ public enum APIRouter {
             let limit = Int(request.query["limit"] ?? "") ?? 100
             let logs = engine.recentLogs(limit: limit)
             return .json(200, LogEnvelope(ok: true, logs: logs, text: LogText.render(logs)))
+        case ("POST", "/v1/check"):
+            return .json(200, engine.checkNow())
+        case ("POST", "/v1/pin"):
+            if jsonBool(request.body, key: "enabled") == false {
+                engine.pin(clientID: nil)
+            } else if let client = jsonString(request.body, key: "client") {
+                engine.pin(clientID: client)
+            } else {
+                return .message(400, error: "bad_request", message: "需要 client 或 enabled=false")
+            }
+            return .json(200, engine.snapshot())
         case ("POST", "/v1/auto"):
             guard let enabled = jsonBool(request.body, key: "enabled") else {
                 return .message(400, error: "bad_request", message: "需要 enabled")

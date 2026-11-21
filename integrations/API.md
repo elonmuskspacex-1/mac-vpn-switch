@@ -32,6 +32,8 @@ Authorization: Bearer <令牌>
 | `clients` | 线路列表 |
 | `logs` | 最近切换和检测失败记录 |
 | `auto on` / `auto off` | 开关自动换线 |
+| `check` | 马上做一轮站点检测 |
+| `pin <id>` / `pin off` | 固定一条线路，或取消固定 |
 | `analyze` | 分析报告 |
 | `metrics` | 原始指标 |
 | `detect` | 汇总全部线路的 detect，只读 |
@@ -103,6 +105,10 @@ Authorization: Bearer <令牌>
 `client` 必须是 `clients.json` 里的 id。换线只调用该线路的 `activate`；vpn_ctl 兼容模式会把它映射成 `vpn_ctl.sh switch <id>`，不会另外实现切换。
 
 冷却默认 90 秒，从最近一次真正执行脚本开始算。不要立刻重试。
+
+## check
+
+`POST /v1/check` 马上检测。`POST /v1/pin` 正文 `{"client":"clash"}` 固定线路，`{"enabled":false}` 取消固定。
 
 ## clients
 

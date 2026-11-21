@@ -159,7 +159,7 @@ final class EngineTests: XCTestCase {
 
     func testConfigPersistsAutoOffByDefault() throws {
         let (engine, _, _, dir, _) = makeEngine()
-        XCTAssertFalse(engine.snapshot().autoSwitch)
+        XCTAssertTrue(engine.snapshot().autoSwitch)
         XCTAssertFalse(engine.snapshot().apiEnabled)
         _ = engine.setAuto(true)
         let loaded = AppConfig.load(from: dir.appendingPathComponent("config.json"))
@@ -195,7 +195,7 @@ final class APITests: XCTestCase {
         XCTAssertEqual(status.status, 200)
         let body = try JSONCoders.decoder().decode(AppSnapshot.self, from: status.body)
         XCTAssertEqual(body.active, "clash")
-        XCTAssertFalse(body.autoSwitch)
+        XCTAssertTrue(body.autoSwitch)
         prober.samples = [
             "clash": sample("clash", ms: nil, reachable: false),
             "shadowrocket": sample("shadowrocket", ms: 15),

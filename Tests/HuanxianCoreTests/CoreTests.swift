@@ -52,16 +52,17 @@ final class ParseTests: XCTestCase {
     }
 
     func testDefaultsAreOff() {
-        XCTAssertFalse(AppConfig.default.autoSwitchEnabled)
+        XCTAssertTrue(AppConfig.default.autoSwitchEnabled)
         XCTAssertFalse(AppConfig.default.apiEnabled)
         XCTAssertFalse(AppConfig.default.externalAIEnabled)
         XCTAssertFalse(AppConfig.default.launchAtLogin)
         XCTAssertEqual(AppConfig.default.apiPort, 12721)
         XCTAssertEqual(AppConfig.default.debounceFailures, 2)
         XCTAssertEqual(AppConfig.default.cooldownSeconds, 90)
-        XCTAssertTrue(AutoRule.summary.contains("90"))
-        XCTAssertTrue(AutoRule.summary.contains("127.0.0.1"))
-        XCTAssertTrue(AutoRule.summary.contains("switch"))
+        XCTAssertTrue(AutoRule.summary.contains("30"))
+        XCTAssertTrue(AutoRule.summary.contains("默认开启"))
+        XCTAssertTrue(AutoRule.summary.contains("本机代理"))
+        XCTAssertTrue(AutoRule.summary.contains("脚本"))
     }
 }
 

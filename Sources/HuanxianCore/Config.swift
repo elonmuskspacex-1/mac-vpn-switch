@@ -55,7 +55,7 @@ public struct AppConfig: Codable, Equatable {
     public var scriptTimeoutSeconds: Double
 
     public static let `default` = AppConfig(
-        autoSwitchEnabled: false,
+        autoSwitchEnabled: true,
         detectIntervalSeconds: 20,
         cooldownSeconds: 90,
         debounceFailures: 2,
@@ -167,7 +167,7 @@ struct RuntimeState: Codable, Equatable {
 
 public enum AutoRule {
     public static let summary = """
-自动换线默认关闭。打开后大约每 \(Int(AppConfig.default.detectIntervalSeconds)) 秒做一次只读检测。当前线路连续 \(AppConfig.default.debounceFailures) 次为断，并且距离上一次真正执行的切换已超过 \(Int(AppConfig.default.cooldownSeconds)) 秒，才会换线。候选必须是测速通过的线路，优先选延迟最低的；如果分析首选的延迟不超过最快线路 \(AppConfig.default.preferSlackMs) 毫秒，就改选首选。测速只连接 127.0.0.1 上的本机代理端口，不会调用 switch，也不会修改系统代理。菜单、主窗口和全局快捷键的手动切换随时可用，不受冷却限制，并会重新计算冷却。命令行和本地接口的切换记为外部来源，与自动换线共用冷却；目标若刚刚测速失败，则拒绝切换。
+自动换线默认开启。当前线路大约每 30 秒做一轮站点检测，备用线路每 5 分钟。Google、YouTube、GitHub 各 25 分，AI 组 25 分按通过比例。100 分为通，60 到 99 分为部分通，低于 60 分为断。连续 3 次低于 60 分，或 Google、YouTube 连续 3 次不通，或 AI 组连续 3 次全不通，或比最好的备用低 30 分并持续 2 分钟，就自动切到分数最高的备用。同分按平均延迟，再按 mihomo、小火箭、极连云。两次自动切换至少间隔 3 分钟。10 分钟内切满 3 次后仍保持自动，改为全量重测并放慢到 2 分钟。本地网络不通时不切换。手动选择后 30 分钟内不因为分差改选，但所选线路断了仍会切走。检测只走本机代理端口，切换仍只调用该线路的脚本。
 """
 }
 

@@ -7,6 +7,7 @@ public final class Engine {
     private let clock: () -> Date
     private let env: [String: String]
     private let transport: InsightTransport
+    private let sites: SiteChecking?
     private let lock = NSLock()
     private let op = NSLock()
 
@@ -26,6 +27,16 @@ public final class Engine {
     private var switchLog: [SwitchLogEntry] = []
     private var notified: [String: Date] = [:]
     private var cachedExternal: (at: Date, report: AnalysisReport)?
+    private var scoreHistory: [String: [Scorecard]] = [:]
+    private var lastSiteCheck: [String: Date] = [:]
+    private var gapSince: Date?
+    private var autoSwitchTimes: [Date] = []
+    private var manualHoldUntil: Date?
+    private var pinnedKey: LineKey?
+    private var localNetworkUp = true
+    private var forceSiteCheck = false
+    private var checkCompleted = 0
+    private var checkTotal = 0
 
     public init(
         scripts: ScriptRunning,
@@ -34,7 +45,8 @@ public final class Engine {
         clock: @escaping () -> Date = Date.init,
         env: [String: String]? = nil,
         transport: InsightTransport? = nil,
-        vpnCtlPath: String? = nil
+        vpnCtlPath: String? = nil,
+        sites: SiteChecking? = nil
     ) {
         self.scripts = scripts
         self.prober = prober
@@ -42,6 +54,7 @@ public final class Engine {
         self.clock = clock
         self.env = env ?? ProcessInfo.processInfo.environment
         self.transport = transport ?? URLSessionInsightTransport()
+        self.sites = sites
         FileStore.ensureDirectory(paths.root)
         let scriptPath = vpnCtlPath ?? CtlPath.resolve(env: self.env, home: NSHomeDirectory())
         self.clients = ClientCatalog.loadOrCreate(at: paths.clients, vpnCtlPath: scriptPath)
@@ -302,7 +315,9 @@ public final class Engine {
     private func refreshHoldingOp(auto: Bool) -> (AppSnapshot, [AppEvent]) {
         var events: [AppEvent] = []
         events.append(contentsOf: detectAllHoldingOp())
-        if auto && withLock({ manualPending == 0 && config.autoSwitchEnabled }) {
+        if sites != nil {
+            events.append(contentsOf: runHealthHoldingOp())
+        } else if auto && withLock({ manualPending == 0 && config.autoSwitchEnabled }) {
             events.append(contentsOf: autoHoldingOp())
         }
         events.append(contentsOf: collectAnomalies())
@@ -435,6 +450,11 @@ public final class Engine {
                 observations[client] = existing
             }
             lastSwitchAt = clock()
+            if source == .auto {
+                autoSwitchTimes.append(clock())
+            } else if source != .detect {
+                manualHoldUntil = clock().addingTimeInterval(HealthConfig.standard.manualHold)
+            }
             let entry = appendLogUnlocked(
                 source: source,
                 from: from,
@@ -648,6 +668,7 @@ public final class Engine {
         let lines = ClientCatalog.normalize(clients).map { line -> LineStatus in
             let sample = probes[line.id]
             let observation = observations[line.id]
+            let card = scoreHistory[line.id]?.last
             let scriptError: String
             if !line.enabled {
                 scriptError = ""
@@ -670,7 +691,10 @@ public final class Engine {
                 scriptPath: line.scriptPath,
                 running: observation?.running,
                 scriptOK: observation?.ok ?? true,
-                scriptError: scriptError
+                scriptError: scriptError,
+                score: card?.score,
+                band: card?.band ?? "",
+                averageLatencyMs: card?.averageLatencyMs
             )
         }
         let synthetic = ["HEALTHY": summary.healthy ? "1" : "0"]
@@ -709,6 +733,168 @@ public final class Engine {
         case .needProbes: return "当前线路已确认断开，下次会先测速再决定"
         case .switchTo(let client, _): return "条件已满足，将切到\(label(client))"
         }
+    }
+
+    public func checkNow() -> AppSnapshot {
+        op.lock()
+        defer { op.unlock() }
+        withLock { forceSiteCheck = true }
+        _ = runHealthHoldingOp()
+        return withLock { snapshotUnlocked() }
+    }
+
+    public func noteWake() {
+        withLock { forceSiteCheck = true }
+    }
+
+    public func noteNetworkChange() {
+        withLock { forceSiteCheck = true }
+    }
+
+    public func pin(clientID: String?) {
+        withLock { pinnedKey = clientID.map { LineKey(clientID: $0) } }
+    }
+
+    public func scoreboard() -> [Scorecard] {
+        withLock { scoreHistory.values.compactMap(\.last) }
+    }
+
+    public func checkProgress() -> (done: Int, total: Int) {
+        withLock { (checkCompleted, checkTotal) }
+    }
+
+    private func runHealthHoldingOp() -> [AppEvent] {
+        guard let sites else { return [] }
+        let now = clock()
+        let force = withLock { () -> Bool in
+            let value = forceSiteCheck
+            forceSiteCheck = false
+            return value
+        }
+        let enabled = withLock { ClientCatalog.enabled(in: clients) }
+        let currentID = withLock { currentSummaryUnlocked().id }
+        let slowed = withLock { autoSwitchTimes.filter { now.timeIntervalSince($0) <= 600 }.count >= 3 }
+        let allDown = withLock { latestCardsUnlocked().allSatisfy { $0.score < 60 } && !latestCardsUnlocked().isEmpty }
+        let local = sites.check(
+            target: CheckCatalog.localNetwork,
+            proxyPort: nil,
+            proxyProtocol: nil,
+            timeout: CheckCatalog.requestTimeout
+        )
+        withLock { localNetworkUp = local.outcome.up }
+        var jobs: [(ClientSpec, CheckTarget)] = []
+        for client in enabled {
+            let last = withLock { lastSiteCheck[client.id] }
+            if HealthPolicy.due(
+                isCurrent: client.id == currentID,
+                lastCheck: last,
+                now: now,
+                force: force,
+                slowed: slowed,
+                allDown: allDown && local.outcome.up
+            ) {
+                jobs.append(contentsOf: CheckCatalog.throughProxy.map { (client, $0) })
+            }
+        }
+        withLock {
+            checkTotal = jobs.count
+            checkCompleted = 0
+        }
+        let samples = ParallelWork.run(items: jobs, limit: CheckCatalog.concurrency) { job in
+            let sample = sites.check(
+                target: job.1,
+                proxyPort: job.0.proxyPort,
+                proxyProtocol: job.0.proxyProtocol,
+                timeout: CheckCatalog.requestTimeout
+            )
+            self.withLock { self.checkCompleted += 1 }
+            return (job.0, sample.outcome)
+        }
+        var grouped: [String: (ClientSpec, [SiteOutcome])] = [:]
+        for (client, outcome) in samples {
+            var entry = grouped[client.id] ?? (client, [])
+            entry.1.append(outcome)
+            grouped[client.id] = entry
+        }
+        let action: HealthAction = withLock {
+            for (id, entry) in grouped {
+                let card = ScoreRules.card(
+                    key: LineKey(clientID: id),
+                    label: entry.0.label,
+                    clientLabel: entry.0.label,
+                    sites: entry.1,
+                    at: now
+                )
+                var history = scoreHistory[id] ?? []
+                history.append(card)
+                if history.count > 12 { history.removeFirst(history.count - 12) }
+                scoreHistory[id] = history
+                lastSiteCheck[id] = now
+            }
+            let cards = latestCardsUnlocked()
+            let current = cards.first { $0.key.clientID == currentID && $0.key.node == nil }
+            let backups = cards.filter { $0.key != current?.key }
+            if let current, let best = ScoreRules.rank(backups).first, current.score + 30 <= best.score {
+                if gapSince == nil { gapSince = now }
+            } else {
+                gapSince = nil
+            }
+            return HealthPolicy.decide(HealthInput(
+                now: now,
+                autoEnabled: config.autoSwitchEnabled,
+                localNetworkUp: localNetworkUp,
+                current: current,
+                backups: backups,
+                currentHistory: scoreHistory[currentID] ?? [],
+                lastAutoSwitchAt: autoSwitchTimes.last,
+                autoSwitchTimes: autoSwitchTimes,
+                manualHoldUntil: manualHoldUntil,
+                pinnedKey: pinnedKey,
+                gapSince: gapSince,
+                slowed: slowed
+            ))
+        }
+        switch action {
+        case .hold:
+            return []
+        case .notify(let text), .retestSoon(let text):
+            return [AppEvent(title: "换线", body: text, key: "health")]
+        case .switchTo(let key, let reason):
+            let previousID = withLock { currentSummaryUnlocked().id }
+            let previousScore = withLock { scoreHistory[previousID]?.last }
+            let attempt = performHoldingOp(client: key.clientID, source: .auto, reason: reason)
+            if attempt.ok, let previousScore, let client = withLock({ clients.first { $0.id == key.clientID } }) {
+                let reviewed = review(client: client, sites: sites, now: clock())
+                if let reviewed, !ScoreRules.improved(reviewed, comparedTo: previousScore) {
+                    _ = performHoldingOp(client: previousID, source: .auto, reason: "切到\(client.label)后复查没有变好，退回\(label(previousID))")
+                    return [AppEvent(title: "换线", body: "已切到\(client.label)但复查没有变好，已退回。", key: "switched")]
+                }
+            }
+            let body = attempt.ok ? attempt.message + "。" + reason : attempt.message
+            return [AppEvent(title: "换线", body: body, key: "switched")]
+        }
+    }
+
+    private func review(client: ClientSpec, sites: SiteChecking, now: Date) -> Scorecard? {
+        let outcomes = CheckCatalog.throughProxy.map { target in
+            sites.check(
+                target: target,
+                proxyPort: client.proxyPort,
+                proxyProtocol: client.proxyProtocol,
+                timeout: CheckCatalog.requestTimeout
+            ).outcome
+        }
+        let card = ScoreRules.card(key: LineKey(clientID: client.id), label: client.label, clientLabel: client.label, sites: outcomes, at: now)
+        withLock {
+            var history = scoreHistory[client.id] ?? []
+            history.append(card)
+            scoreHistory[client.id] = history
+        }
+        return card
+    }
+
+    private func latestCardsUnlocked() -> [Scorecard] {
+        scoreHistory.values.compactMap(\.last)
     }
 
     private func withLock<T>(_ body: () -> T) -> T {

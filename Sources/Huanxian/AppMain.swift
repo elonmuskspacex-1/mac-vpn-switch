@@ -3,6 +3,7 @@ import HuanxianCore
 
 #if canImport(AppKit)
 import AppKit
+import Network
 
 @main
 enum Main {
@@ -26,9 +27,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let menu = NSMenu()
     private let engine: Engine
     private let windowController: MainWindowController
+    private let selectionController = SelectionWindowController()
     private let hotkeys = HotkeyCenter()
     private var server: LocalAPIServer?
     private var timer: Timer?
+    private var pathMonitor: NWPathMonitor?
 
     override init() {
         let runner = ProcessScriptRunner()
@@ -38,7 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             targetPort: config.probeTargetPort,
             path: config.probePath
         )
-        engine = Engine(scripts: runner, prober: prober, paths: AppPaths.resolve())
+        engine = Engine(scripts: runner, prober: prober, paths: AppPaths.resolve(), sites: ProxySiteChecker())
         windowController = MainWindowController()
         super.init()
         wireWindow()
@@ -53,6 +56,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotkeys.onFire = { [weak self] in self?.cycle() }
         applyHotkey(engine.snapshot().hotkeyEnabled)
         if engine.snapshot().apiEnabled { restartServer() }
+        selectionController.onSwitch = { [weak self] id in self?.switchLine(id, source: .window) }
+        selectionController.onRecheck = { [weak self] in self?.refreshSelection() }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.engine.noteWake()
+        }
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self] _ in
+            self?.engine.noteNetworkChange()
+        }
+        monitor.start(queue: DispatchQueue.global(qos: .utility))
         tick()
         let interval = engine.snapshot().detectIntervalSeconds
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
@@ -142,6 +160,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let open = NSMenuItem(title: "打开主窗口", action: #selector(showWindow), keyEquivalent: "o")
         open.target = self
         menu.addItem(open)
+        let pick = NSMenuItem(title: "选择线路", action: #selector(showSelection), keyEquivalent: "")
+        pick.target = self
+        menu.addItem(pick)
         menu.addItem(.separator())
         let head = NSMenuItem(title: statusLine(snap), action: nil, keyEquivalent: "")
         head.isEnabled = false
@@ -315,6 +336,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func copy(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    @objc private func showSelection() {
+        selectionController.show()
+        refreshSelection()
+    }
+
+    private func refreshSelection() {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let snap = self.engine.checkNow()
+            let cards = self.engine.scoreboard()
+            let progress = self.engine.checkProgress()
+            DispatchQueue.main.async {
+                self.selectionController.render(
+                    cards: cards,
+                    done: progress.done,
+                    total: progress.total,
+                    currentID: snap.active
+                )
+            }
+        }
     }
 
     @objc private func showWindow() {
