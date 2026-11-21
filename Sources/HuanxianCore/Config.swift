@@ -8,6 +8,7 @@ public struct AppPaths: Equatable {
     }
 
     public var config: URL { root.appendingPathComponent("config.json") }
+    public var clients: URL { root.appendingPathComponent("clients.json") }
     public var token: URL { root.appendingPathComponent("token") }
     public var logs: URL { root.appendingPathComponent("logs.jsonl") }
     public var probes: URL { root.appendingPathComponent("probes.jsonl") }
@@ -51,6 +52,7 @@ public struct AppConfig: Codable, Equatable {
     public var probeTargetHost: String
     public var probeTargetPort: Int
     public var probePath: String
+    public var scriptTimeoutSeconds: Double
 
     public static let `default` = AppConfig(
         autoSwitchEnabled: false,
@@ -69,7 +71,8 @@ public struct AppConfig: Codable, Equatable {
         externalAIModel: "",
         probeTargetHost: "www.gstatic.com",
         probeTargetPort: 80,
-        probePath: "/generate_204"
+        probePath: "/generate_204",
+        scriptTimeoutSeconds: 12
     )
 
     public static func load(from url: URL) -> AppConfig {
@@ -94,6 +97,7 @@ public struct AppConfig: Codable, Equatable {
         if let value = partial.probeTargetHost { config.probeTargetHost = value }
         if let value = partial.probeTargetPort { config.probeTargetPort = value }
         if let value = partial.probePath { config.probePath = value }
+        if let value = partial.scriptTimeoutSeconds { config.scriptTimeoutSeconds = value }
         config.clamp()
         return config
     }
@@ -116,6 +120,7 @@ public struct AppConfig: Codable, Equatable {
         if probeTargetPort < 1 || probeTargetPort > 65535 { probeTargetPort = 80 }
         if probePath.isEmpty { probePath = "/generate_204" }
         if !probePath.hasPrefix("/") { probePath = "/" + probePath }
+        if scriptTimeoutSeconds < 1 { scriptTimeoutSeconds = 1 }
     }
 }
 
@@ -137,6 +142,7 @@ private struct Partial: Codable {
     var probeTargetHost: String?
     var probeTargetPort: Int?
     var probePath: String?
+    var scriptTimeoutSeconds: Double?
 }
 
 struct RuntimeState: Codable, Equatable {

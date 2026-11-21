@@ -31,20 +31,22 @@ final class ParseTests: XCTestCase {
     }
 
     func testSwitchWhitelistAndPorts() {
-        XCTAssertEqual(Line.switchArgs(for: "clash"), ["switch", "clash"])
-        XCTAssertEqual(Line.switchArgs(for: "shadowrocket"), ["switch", "shadowrocket"])
-        XCTAssertEqual(Line.switchArgs(for: "jilianyun"), ["switch", "jilianyun"])
-        XCTAssertNil(Line.switchArgs(for: "heal"))
-        XCTAssertNil(Line.switchArgs(for: "clash; rm"))
-        XCTAssertNil(Line.switchArgs(for: "Clash"))
-        XCTAssertEqual(Line.allCases.count, 3)
-        XCTAssertEqual(Line.shadowrocket.proxyPort, 1082)
-        XCTAssertEqual(Line.clash.proxyPort, 7890)
-        XCTAssertEqual(Line.clash.apiPort, 9090)
-        XCTAssertEqual(Line.jilianyun.proxyPort, 7892)
-        XCTAssertEqual(Line.next(after: "shadowrocket"), .clash)
-        XCTAssertEqual(Line.next(after: "jilianyun"), .shadowrocket)
-        XCTAssertEqual(Line.next(after: "nope"), .shadowrocket)
+        let defaults = ClientCatalog.defaults(vpnCtlPath: "/tmp/vpn_ctl.sh")
+        XCTAssertEqual(defaults.map(\.id), ["shadowrocket", "clash", "jilianyun"])
+        XCTAssertEqual(defaults.map(\.proxyPort), [1082, 7890, 7892])
+        XCTAssertEqual(defaults.first { $0.id == "clash" }?.apiPort, 9090)
+        XCTAssertEqual(defaults.map(\.mode), [.vpnCtl, .vpnCtl, .vpnCtl])
+        XCTAssertEqual(AdapterPlan.arguments(for: .activate, client: defaults[1]), ["switch", "clash"])
+        XCTAssertEqual(AdapterPlan.arguments(for: .detect, client: defaults[0]), ["detect"])
+        XCTAssertNil(AdapterPlan.arguments(for: .activate, client: ClientSpec(
+            id: "clash; rm", label: "坏", proxyPort: 1, proxyProtocol: .http, apiPort: nil,
+            enabled: true, order: 0, mode: .vpnCtl, scriptPath: "/tmp/vpn_ctl.sh"
+        )))
+        XCTAssertFalse(ClientID.isSafe("clash; rm"))
+        XCTAssertTrue(ClientID.isSafe("Clash"))
+        XCTAssertFalse(defaults.contains { $0.id == "Clash" })
+        XCTAssertEqual(ClientCatalog.nextEnabled(after: "shadowrocket", in: defaults)?.id, "clash")
+        XCTAssertEqual(ClientCatalog.nextEnabled(after: "jilianyun", in: defaults)?.id, "shadowrocket")
         XCTAssertTrue(CtlPath.resolve(env: [:], home: "/Users/apple").hasSuffix("vpn_ctl.sh"))
         XCTAssertEqual(CtlPath.resolve(env: ["VPN_CTL": "/tmp/fake.sh"], home: "/Users/apple"), "/tmp/fake.sh")
     }
@@ -223,6 +225,87 @@ final class AnalyzerTests: XCTestCase {
     }
 }
 
+final class ClientCatalogTests: XCTestCase {
+    func testDefaultFileRoundTripAndValidation() throws {
+        let dir = makeTempDir()
+        let url = dir.appendingPathComponent("clients.json")
+        let first = ClientCatalog.loadOrCreate(at: url, vpnCtlPath: "/tmp/vpn_ctl.sh")
+        XCTAssertEqual(first.map(\.id), ["shadowrocket", "clash", "jilianyun"])
+        XCTAssertEqual(first.map(\.mode), [.vpnCtl, .vpnCtl, .vpnCtl])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("adapters").path))
+        var edited = first
+        edited[1].label = "自家 mihomo"
+        ClientCatalog.save(edited, to: url)
+        let again = ClientCatalog.load(from: url)
+        XCTAssertTrue(again.exists)
+        XCTAssertEqual(again.clients[1].label, "自家 mihomo")
+        XCTAssertEqual(again.clients[1].scriptPath, "/tmp/vpn_ctl.sh")
+        XCTAssertEqual(again.clients[1].apiPort, 9090)
+        let duplicated = edited + [ClientSpec(
+            id: "clash", label: "重复", proxyPort: 1, proxyProtocol: .http, apiPort: nil,
+            enabled: true, order: 9, mode: .adapter, scriptPath: "/tmp/a.sh"
+        )]
+        XCTAssertNotNil(ClientCatalog.validationError(duplicated))
+    }
+
+    func testAdapterConventionAndVpnCtlMapping() {
+        let adapter = ClientSpec(
+            id: "wire", label: "线", proxyPort: 1080, proxyProtocol: .http, apiPort: nil,
+            enabled: true, order: 0, mode: .adapter, scriptPath: "/tmp/wire.sh"
+        )
+        XCTAssertEqual(AdapterPlan.arguments(for: .detect, client: adapter), ["detect"])
+        XCTAssertEqual(AdapterPlan.arguments(for: .activate, client: adapter), ["activate"])
+        XCTAssertEqual(AdapterPlan.arguments(for: .deactivate, client: adapter), ["deactivate"])
+        let seen = DetectMerge.adapter(
+            CtlResult(code: 0, stdout: "RUNNING=1\nACTIVE=1\nHEALTHY=0\n", stderr: ""),
+            client: adapter
+        )
+        XCTAssertEqual(seen.running, true)
+        XCTAssertTrue(seen.isCurrent)
+        XCTAssertEqual(seen.healthy, false)
+        let broken = DetectMerge.adapter(CtlResult(code: 1, stdout: "", stderr: "boom\n"), client: adapter)
+        XCTAssertFalse(broken.ok)
+        XCTAssertTrue(broken.error?.contains("boom") == true)
+        let defaults = ClientCatalog.defaults(vpnCtlPath: "/tmp/vpn_ctl.sh")
+        let mapped = DetectMerge.vpnCtl(
+            CtlResult(code: 0, stdout: "ACTIVE=clash\nHEALTHY=1\nPROXY=http://127.0.0.1:7890\n", stderr: ""),
+            clients: defaults
+        )
+        XCTAssertEqual(mapped.first { $0.id == "clash" }?.isCurrent, true)
+        XCTAssertEqual(mapped.first { $0.id == "shadowrocket" }?.isCurrent, false)
+        XCTAssertEqual(mapped.first { $0.id == "clash" }?.proxy, "http://127.0.0.1:7890")
+    }
+
+    func testOneBadScriptDoesNotBlankTheOther() {
+        let scripts = PathScripts()
+        let good = ClientSpec(
+            id: "good", label: "好", proxyPort: 1, proxyProtocol: .http, apiPort: nil,
+            enabled: true, order: 0, mode: .adapter, scriptPath: "/tmp/good.sh"
+        )
+        let bad = ClientSpec(
+            id: "bad", label: "坏", proxyPort: 2, proxyProtocol: .socks, apiPort: nil,
+            enabled: true, order: 1, mode: .adapter, scriptPath: "/tmp/bad.sh"
+        )
+        let found = CatalogDetector.detect(clients: [good, bad], scripts: scripts, timeout: 1)
+        XCTAssertEqual(found.first { $0.id == "good" }?.ok, true)
+        XCTAssertEqual(found.first { $0.id == "bad" }?.ok, false)
+        XCTAssertTrue(found.first { $0.id == "bad" }?.error?.contains("不存在") == true)
+        XCTAssertEqual(scripts.calls.map(\.1), [["detect"], ["detect"]])
+    }
+}
+
+private final class PathScripts: ScriptRunning {
+    var calls: [(String, [String])] = []
+    func run(scriptPath: String, args: [String], timeout: TimeInterval) -> CtlResult {
+        calls.append((scriptPath, args))
+        if scriptPath.hasSuffix("bad.sh") {
+            return CtlResult(code: 127, stdout: "", stderr: "脚本不存在：\(scriptPath)\n")
+        }
+        return CtlResult(code: 0, stdout: "RUNNING=1\nACTIVE=1\nHEALTHY=1\n", stderr: "")
+    }
+}
+
 final class RunnerTests: XCTestCase {
     func testForbidSwitchDoesNotExecuteScript() throws {
         let dir = makeTempDir()
@@ -236,7 +319,9 @@ final class RunnerTests: XCTestCase {
         XCTAssertTrue(result.stderr.contains("forbidden"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
         XCTAssertEqual(runner.run(["switch", "clash; rm"]).code, 126)
+        XCTAssertEqual(runner.run(["activate"]).code, 126)
         XCTAssertEqual(runner.run(["rm", "-rf"]).code, 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
     }
 
     func testDetectDoesNotPassSwitch() throws {
@@ -254,15 +339,14 @@ final class RunnerTests: XCTestCase {
         """
         try body.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-        let runner = ProcessCtlRunner(scriptPath: script.path, forbidSwitch: false)
-        let result = CLIMain.run(["detect"], paths: AppPaths(root: dir), env: ["VPN_CTL": script.path], runner: runner)
-        XCTAssertEqual(result.code, 0)
-        XCTAssertTrue(result.body.contains("ACTIVE=shadowrocket"))
+        let result = CLIMain.run(["detect"], paths: AppPaths(root: dir), env: ["VPN_CTL": script.path])
+        XCTAssertEqual(result.code, 0, result.body)
         XCTAssertTrue(result.body.contains("当前客户端=shadowrocket"))
         XCTAssertTrue(result.body.contains("状态=通"))
         let calls = try String(contentsOf: log, encoding: .utf8)
         XCTAssertEqual(calls.trimmingCharacters(in: .whitespacesAndNewlines), "detect")
         XCTAssertFalse(calls.contains("switch"))
+        XCTAssertFalse(calls.contains("activate"))
     }
 
     func testDefaultInitHonorsForbidEnvironment() {

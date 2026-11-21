@@ -17,7 +17,7 @@ public struct ProbeSample: Codable, Equatable {
 }
 
 public protocol LatencyProbing: AnyObject {
-    func measure(client: String, port: Int, timeout: TimeInterval) -> ProbeSample
+    func measure(client: String, port: Int, proxyProtocol: ProxyProtocol, timeout: TimeInterval) -> ProbeSample
 }
 
 public final class HTTPProxyProber: LatencyProbing {
@@ -38,7 +38,7 @@ public final class HTTPProxyProber: LatencyProbing {
         self.path = path
     }
 
-    public func measure(client: String, port: Int, timeout: TimeInterval) -> ProbeSample {
+    public func measure(client: String, port: Int, proxyProtocol: ProxyProtocol, timeout: TimeInterval) -> ProbeSample {
         let started = Date()
         if !Loopback.isAllowedHost(proxyHost) {
             return ProbeSample(
@@ -50,10 +50,14 @@ public final class HTTPProxyProber: LatencyProbing {
             )
         }
         let deadline = started.addingTimeInterval(timeout)
-        if let milliseconds = try? httpRoundTrip(port: port, deadline: deadline) {
-            return ProbeSample(client: client, reachable: true, latencyMs: milliseconds, error: nil, at: started)
+        let milliseconds: Int?
+        switch proxyProtocol {
+        case .http:
+            milliseconds = try? httpRoundTrip(port: port, deadline: deadline)
+        case .socks:
+            milliseconds = try? socksRoundTrip(port: port, deadline: deadline)
         }
-        if let milliseconds = try? socksRoundTrip(port: port, deadline: deadline) {
+        if let milliseconds {
             return ProbeSample(client: client, reachable: true, latencyMs: milliseconds, error: nil, at: started)
         }
         return ProbeSample(client: client, reachable: false, latencyMs: nil, error: "unreachable", at: started)

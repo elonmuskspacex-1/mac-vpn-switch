@@ -21,6 +21,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     var onCopyOutput: () -> Void = {}
     var onCopyToken: () -> Void = {}
     var onOpen: () -> Void = {}
+    var onSaveClients: ([ClientSpec]) -> String? = { _ in nil }
+    var onTestDetect: (String) -> Void = { _ in }
+    var clientNote = ""
     var hotkeyMessage = HotkeySpec.summary
     var launchMessage = "开机自启默认关闭"
 
@@ -42,6 +45,20 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private let modelField = NSTextField(string: "")
     private let analysisView = NSTextView()
     private let logView = NSTextView()
+    private let clientHint = NSTextField(wrappingLabelWithString: "真正切换只调用这条线路自己的脚本。适配脚本执行 activate；vpn_ctl 兼容模式执行 switch <id>。脚本不认识这个 id、找不到、不可执行、超时或失败时，只有这一条显示错误和脚本输出。换线不会自己改系统代理。新客户端要先写好脚本，再在这里添加。")
+    private let clientNoteLabel = NSTextField(wrappingLabelWithString: "")
+    private let linePicker = NSPopUpButton()
+    private let editID = NSTextField(string: "")
+    private let editName = NSTextField(string: "")
+    private let editPort = NSTextField(string: "")
+    private let editAPI = NSTextField(string: "")
+    private let editScript = NSTextField(string: "")
+    private let editProtocol = NSPopUpButton()
+    private let editMode = NSPopUpButton()
+    private let editEnabled = NSButton(checkboxWithTitle: "启用这条线路", target: nil, action: nil)
+    private var drafts: [ClientSpec] = []
+    private var editorDirty = false
+    private var selectedIndex = 0
     private var updating = false
     private var busy = false
 
@@ -70,6 +87,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         portField.placeholderString = "12721"
         endpointField.placeholderString = "https://example.com/v1/chat/completions"
         modelField.placeholderString = "模型名，可留空"
+        editProtocol.addItems(withTitles: ["http", "socks"])
+        editMode.addItems(withTitles: ["适配脚本", "vpn_ctl 兼容"])
+        editScript.placeholderString = "~/Library/Application Support/换线/adapters/my.sh"
+        editID.placeholderString = "线路 id"
+        linePicker.target = self
+        linePicker.action = #selector(pickLine(_:))
+        editEnabled.target = self
+        editEnabled.action = #selector(markDirty(_:))
         build()
     }
 
@@ -92,7 +117,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         updating = true
         defer { updating = false }
         busy = snap.busy
-        statusLabel.stringValue = "\(snap.title)    当前 \(snap.activeLabel)    \(snap.healthy ? "通" : "断")    \(snap.proxy)"
+        var status = "\(snap.title)    当前 \(snap.activeLabel)    \(snap.healthy ? "通" : "断")    \(snap.proxy)"
+        if snap.lastOutput.contains("失败") || snap.lastOutput.contains("脚本") {
+            status += "\n" + snap.lastOutput
+        }
+        statusLabel.stringValue = status
         explainLabel.stringValue = snap.autoExplanation
         autoBox.state = snap.autoSwitch ? .on : .off
         launchBox.state = snap.launchAtLogin ? .on : .off
@@ -111,7 +140,28 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         }
         analysisView.string = analysis
         logView.string = logs
+        clientNoteLabel.stringValue = clientNote
         rebuildLines(snap)
+        if !editorDirty {
+            drafts = snap.lines.map { line in
+                ClientSpec(
+                    id: line.id,
+                    label: line.label,
+                    proxyPort: line.port,
+                    proxyProtocol: line.proxyProtocol == "socks" ? .socks : .http,
+                    apiPort: line.apiPort,
+                    enabled: line.enabled,
+                    order: line.order,
+                    mode: line.mode == "adapter" ? .adapter : .vpnCtl,
+                    scriptPath: line.scriptPath
+                )
+            }
+            reloadPicker()
+            if !drafts.isEmpty {
+                selectedIndex = min(selectedIndex, drafts.count - 1)
+                fillEditor(drafts[selectedIndex])
+            }
+        }
     }
 
     private func build() {
@@ -160,6 +210,24 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         lineStack.alignment = .leading
         lineStack.spacing = 6
         stack.addArrangedSubview(lineStack)
+        widen(clientHint)
+        stack.addArrangedSubview(clientHint)
+        stack.addArrangedSubview(linePicker)
+        stack.addArrangedSubview(row(labeled("id", editID), labeled("显示名", editName), labeled("端口", editPort)))
+        stack.addArrangedSubview(row(labeled("API", editAPI), editProtocol, editMode, editEnabled))
+        editScript.translatesAutoresizingMaskIntoConstraints = false
+        editScript.widthAnchor.constraint(equalToConstant: 420).isActive = true
+        stack.addArrangedSubview(row(NSTextField(labelWithString: "脚本"), editScript))
+        stack.addArrangedSubview(row(
+            button("保存线路", #selector(saveClients)),
+            button("添加线路", #selector(addClient)),
+            button("删除", #selector(deleteClient)),
+            button("上移", #selector(moveUp)),
+            button("下移", #selector(moveDown)),
+            button("试一下 detect", #selector(testDetect))
+        ))
+        widen(clientNoteLabel)
+        stack.addArrangedSubview(clientNoteLabel)
         stack.addArrangedSubview(row(button("测速", #selector(speed)), button("刷新", #selector(refreshNow)), button("刷新分析", #selector(analyzeNow))))
         stack.addArrangedSubview(autoBox)
         stack.addArrangedSubview(ruleLabel)
@@ -191,7 +259,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             view.removeFromSuperview()
         }
         for line in snap.lines {
-            let name = NSTextField(labelWithString: line.active ? "\(line.label) · 当前" : line.label)
+            var title = line.active ? "\(line.label) · 当前" : line.label
+            if !line.enabled { title += " · 已停用" }
+            if !line.scriptError.isEmpty { title += "  \(line.scriptError)" }
+            let name = NSTextField(labelWithString: title)
             name.font = NSFont.boldSystemFont(ofSize: 13)
             let port = line.apiPort.map { "127.0.0.1:\(line.port)（API \($0) 不调用）" } ?? "127.0.0.1:\(line.port)"
             let delay: String
@@ -213,7 +284,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             let switchButton = NSButton(title: line.active ? "当前" : "切换", target: self, action: #selector(switchPressed(_:)))
             switchButton.identifier = NSUserInterfaceItemIdentifier(line.id)
             switchButton.bezelStyle = .rounded
-            switchButton.isEnabled = !line.active && !busy
+            switchButton.isEnabled = line.enabled && !line.active && !busy
             let rowView = row(
                 name,
                 NSTextField(labelWithString: port),
@@ -265,6 +336,125 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         label.preferredMaxLayoutWidth = 700
         label.maximumNumberOfLines = 0
         label.lineBreakMode = .byWordWrapping
+    }
+
+    private func reloadPicker() {
+        linePicker.removeAllItems()
+        for line in drafts {
+            linePicker.addItem(withTitle: line.label.isEmpty ? line.id : "\(line.label)（\(line.id)）")
+        }
+        if !drafts.isEmpty {
+            linePicker.selectItem(at: min(selectedIndex, drafts.count - 1))
+        }
+    }
+
+    private func fillEditor(_ line: ClientSpec) {
+        updating = true
+        editID.stringValue = line.id
+        editName.stringValue = line.label
+        editPort.stringValue = String(line.proxyPort)
+        editAPI.stringValue = line.apiPort.map(String.init) ?? ""
+        editScript.stringValue = line.scriptPath
+        editProtocol.selectItem(at: line.proxyProtocol == .socks ? 1 : 0)
+        editMode.selectItem(at: line.mode == .vpnCtl ? 1 : 0)
+        editEnabled.state = line.enabled ? .on : .off
+        updating = false
+    }
+
+    private func captureEditor() {
+        guard drafts.indices.contains(selectedIndex) else { return }
+        let api = Int(editAPI.stringValue)
+        drafts[selectedIndex] = ClientSpec(
+            id: editID.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
+            label: editName.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
+            proxyPort: Int(editPort.stringValue) ?? 0,
+            proxyProtocol: editProtocol.indexOfSelectedItem == 1 ? .socks : .http,
+            apiPort: api == 0 ? nil : api,
+            enabled: editEnabled.state == .on,
+            order: selectedIndex,
+            mode: editMode.indexOfSelectedItem == 1 ? .vpnCtl : .adapter,
+            scriptPath: editScript.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
+
+    @objc private func pickLine(_ sender: NSPopUpButton) {
+        guard !updating else { return }
+        captureEditor()
+        selectedIndex = sender.indexOfSelectedItem
+        if drafts.indices.contains(selectedIndex) { fillEditor(drafts[selectedIndex]) }
+    }
+
+    @objc private func markDirty(_ sender: NSButton) {
+        guard !updating else { return }
+        editorDirty = true
+    }
+
+    @objc private func saveClients() {
+        captureEditor()
+        for index in drafts.indices { drafts[index].order = index }
+        if let error = onSaveClients(drafts) {
+            clientNote = error
+            clientNoteLabel.stringValue = error
+            editorDirty = true
+            return
+        }
+        editorDirty = false
+        clientNote = "线路已保存。切换仍只调用对应脚本，不会由换线自己改系统代理。"
+        clientNoteLabel.stringValue = clientNote
+    }
+
+    @objc private func addClient() {
+        captureEditor()
+        drafts.append(ClientSpec(
+            id: "newline",
+            label: "新线路",
+            proxyPort: 1080,
+            proxyProtocol: .http,
+            apiPort: nil,
+            enabled: true,
+            order: drafts.count,
+            mode: .adapter,
+            scriptPath: ""
+        ))
+        selectedIndex = drafts.count - 1
+        editorDirty = true
+        reloadPicker()
+        fillEditor(drafts[selectedIndex])
+        clientNote = "先把 adapters/template.sh 复制出来写好 detect 和 activate，再填脚本路径。脚本不认识这个 id 时，切换会失败并显示脚本输出。"
+        clientNoteLabel.stringValue = clientNote
+    }
+
+    @objc private func deleteClient() {
+        guard drafts.indices.contains(selectedIndex) else { return }
+        drafts.remove(at: selectedIndex)
+        selectedIndex = max(0, selectedIndex - 1)
+        editorDirty = true
+        reloadPicker()
+        if drafts.indices.contains(selectedIndex) { fillEditor(drafts[selectedIndex]) }
+    }
+
+    @objc private func moveUp() {
+        captureEditor()
+        guard selectedIndex > 0 else { return }
+        drafts.swapAt(selectedIndex, selectedIndex - 1)
+        selectedIndex -= 1
+        editorDirty = true
+        reloadPicker()
+    }
+
+    @objc private func moveDown() {
+        captureEditor()
+        guard selectedIndex + 1 < drafts.count else { return }
+        drafts.swapAt(selectedIndex, selectedIndex + 1)
+        selectedIndex += 1
+        editorDirty = true
+        reloadPicker()
+    }
+
+    @objc private func testDetect() {
+        captureEditor()
+        guard drafts.indices.contains(selectedIndex) else { return }
+        onTestDetect(drafts[selectedIndex].id)
     }
 
     @objc private func speed() { onSpeedtest() }

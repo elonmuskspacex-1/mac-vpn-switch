@@ -2,7 +2,7 @@ import Foundation
 
 public final class Engine {
     public let paths: AppPaths
-    private let runner: CtlRunning
+    private let scripts: ScriptRunning
     private let prober: LatencyProbing
     private let clock: () -> Date
     private let env: [String: String]
@@ -11,7 +11,8 @@ public final class Engine {
     private let op = NSLock()
 
     private var config: AppConfig
-    private var fields: [String: String] = [:]
+    private var clients: [ClientSpec]
+    private var observations: [String: LineObservation] = [:]
     private var probes: [String: ProbeSample] = [:]
     private var consecutiveDown = 0
     private var lastSwitchAt: Date?
@@ -27,20 +28,23 @@ public final class Engine {
     private var cachedExternal: (at: Date, report: AnalysisReport)?
 
     public init(
-        runner: CtlRunning,
+        scripts: ScriptRunning,
         prober: LatencyProbing,
         paths: AppPaths,
         clock: @escaping () -> Date = Date.init,
         env: [String: String]? = nil,
-        transport: InsightTransport? = nil
+        transport: InsightTransport? = nil,
+        vpnCtlPath: String? = nil
     ) {
-        self.runner = runner
+        self.scripts = scripts
         self.prober = prober
         self.paths = paths
         self.clock = clock
         self.env = env ?? ProcessInfo.processInfo.environment
         self.transport = transport ?? URLSessionInsightTransport()
         FileStore.ensureDirectory(paths.root)
+        let scriptPath = vpnCtlPath ?? CtlPath.resolve(env: self.env, home: NSHomeDirectory())
+        self.clients = ClientCatalog.loadOrCreate(at: paths.clients, vpnCtlPath: scriptPath)
         self.config = AppConfig.load(from: paths.config)
         self.probeLog = JSONLFile.load(ProbeSample.self, from: paths.probes)
         self.detectLog = JSONLFile.load(DetectRecord.self, from: paths.detects)
@@ -59,6 +63,41 @@ public final class Engine {
 
     public func apiToken() -> String {
         TokenStore.loadOrCreate(at: paths.token)
+    }
+
+    public func currentClients() -> [ClientSpec] {
+        withLock { clients }
+    }
+
+    public func replaceClients(_ next: [ClientSpec]) -> String? {
+        if let error = ClientCatalog.validationError(next) { return error }
+        let clean = ClientCatalog.normalize(next)
+        withLock {
+            clients = clean
+            let ids = Set(clean.map(\.id))
+            observations = observations.filter { ids.contains($0.key) }
+            ClientCatalog.save(clean, to: paths.clients)
+        }
+        return nil
+    }
+
+    public func testDetect(_ id: String) -> LineObservation? {
+        op.lock()
+        defer { op.unlock() }
+        guard let spec = withLock({ clients.first { $0.id == id } }) else { return nil }
+        let timeout = withLock { config.scriptTimeoutSeconds }
+        let found: [LineObservation]
+        if spec.mode == .vpnCtl {
+            let group = withLock { clients.filter { $0.mode == .vpnCtl && $0.scriptPath == spec.scriptPath && $0.enabled } }
+            found = CatalogDetector.detect(clients: group.isEmpty ? [spec] : group, scripts: scripts, timeout: timeout)
+        } else {
+            let result = scripts.run(scriptPath: spec.scriptPath, args: ["detect"], timeout: timeout)
+            found = [DetectMerge.adapter(result, client: spec)]
+        }
+        return withLock {
+            _ = applyObservations(found)
+            return observations[id]
+        }
     }
 
     public func snapshot() -> AppSnapshot {
@@ -188,8 +227,11 @@ public final class Engine {
 
     public func cycle(source: SwitchOrigin) -> SwitchAttempt {
         let active = snapshot().active
-        let next = Line.next(after: active)
-        return switchLine(next.rawValue, source: source, reason: "按顺序切换到下一条")
+        guard let next = ClientCatalog.nextEnabled(after: active, in: currentClients()) else {
+            let snap = snapshot()
+            return SwitchAttempt(ok: false, error: "no_client", message: "没有已启用的线路", retryAfterSeconds: nil, log: nil, status: snap)
+        }
+        return switchLine(next.id, source: source, reason: "按顺序切换到下一条")
     }
 
     public func recentLogs(limit: Int) -> [SwitchLogEntry] {
@@ -215,8 +257,8 @@ public final class Engine {
     }
 
     public func ruleReport() -> AnalysisReport {
-        let data = withLock { (probeLog, detectLog, switchLog, clock()) }
-        return Analyzer.report(probes: data.0, detects: data.1, switches: data.2, now: data.3)
+        let data = withLock { (probeLog, detectLog, switchLog, clients, clock()) }
+        return Analyzer.report(probes: data.0, detects: data.1, switches: data.2, now: data.4, clients: data.3)
     }
 
     public func analyze() -> AnalysisReport {
@@ -259,13 +301,19 @@ public final class Engine {
 
     private func refreshHoldingOp(auto: Bool) -> (AppSnapshot, [AppEvent]) {
         var events: [AppEvent] = []
-        let detected = runner.run(["detect"])
-        events.append(contentsOf: withLock { applyDetectUnlocked(detected) })
+        events.append(contentsOf: detectAllHoldingOp())
         if auto && withLock({ manualPending == 0 && config.autoSwitchEnabled }) {
             events.append(contentsOf: autoHoldingOp())
         }
         events.append(contentsOf: collectAnomalies())
         return (withLock { snapshotUnlocked() }, events)
+    }
+
+    private func detectAllHoldingOp() -> [AppEvent] {
+        let rows = withLock { clients }
+        let timeout = withLock { config.scriptTimeoutSeconds }
+        let found = CatalogDetector.detect(clients: rows, scripts: scripts, timeout: timeout)
+        return withLock { applyObservations(found) }
     }
 
     private func autoHoldingOp() -> [AppEvent] {
@@ -284,18 +332,18 @@ public final class Engine {
         if withLock({ manualPending > 0 }) { return [] }
         let attempt = performHoldingOp(client: client, source: .auto, reason: reason)
         guard attempt.ok else { return [] }
-        return [AppEvent(title: "换线", body: "已自动切换到\(Line.label(for: client))", key: "switched")]
+        return [AppEvent(title: "换线", body: "已自动切换到\(label(client))", key: "switched")]
     }
 
     private func speedtestHoldingOp() {
         let timeout = withLock { config.probeTimeoutSeconds }
-        let lines = Line.allCases
+        let lines = withLock { selectableUnlocked() }
         let bag = ProbeBag()
         let group = DispatchGroup()
         for line in lines {
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async {
-                var sample = self.prober.measure(client: line.rawValue, port: line.proxyPort, timeout: timeout)
+                var sample = self.prober.measure(client: line.id, port: line.proxyPort, proxyProtocol: line.proxyProtocol, timeout: timeout)
                 sample.at = self.clock()
                 bag.add(sample)
                 group.leave()
@@ -316,15 +364,18 @@ public final class Engine {
     }
 
     private func performHoldingOp(client: String, source: SwitchOrigin, reason: String?) -> SwitchAttempt {
-        let gate = withLock { () -> (SwitchAttempt?, String, ProbeSample?) in
-            let active = fields["ACTIVE"] ?? ""
+        let prepared = withLock { () -> (SwitchAttempt?, ClientSpec?, String) in
+            let active = currentSummaryUnlocked().id
+            let spec = clients.first { $0.id == client }
             let fresh = freshProbeUnlocked(client)
             if let rejection = ExternalGuard.rejection(
                 source: source,
                 client: client,
                 active: active,
                 cooldownRemaining: source.respectsGuards ? cooldownRemainingUnlocked() : 0,
-                freshProbe: fresh
+                freshProbe: fresh,
+                known: spec != nil,
+                enabled: spec?.enabled ?? false
             ) {
                 let entry = rejection.error == "cooldown" || rejection.error == "target_down"
                     ? appendLogUnlocked(
@@ -337,44 +388,52 @@ public final class Engine {
                         output: ""
                     )
                     : nil
-                let attempt = SwitchAttempt(
+                return (SwitchAttempt(
                     ok: false,
                     error: rejection.error,
                     message: rejection.message,
                     retryAfterSeconds: rejection.retryAfter,
                     log: entry,
                     status: snapshotUnlocked()
-                )
-                return (attempt, active, fresh)
+                ), nil, active)
             }
-            return (nil, active, fresh)
+            return (nil, spec, active)
         }
-        if let attempt = gate.0 { return attempt }
-        let defaultReason: String
-        switch source {
-        case .menu: defaultReason = "从菜单切换"
-        case .window: defaultReason = "从主窗口切换"
-        case .hotkey: defaultReason = "全局快捷键切换"
-        case .cli: defaultReason = "外部命令行请求切换"
-        case .api: defaultReason = "外部接口请求切换"
-        case .auto: defaultReason = "自动换线"
-        }
-        let why = reason ?? defaultReason
-        guard let args = Line.switchArgs(for: client) else {
+        if let attempt = prepared.0 { return attempt }
+        guard let spec = prepared.1, let args = AdapterPlan.arguments(for: .activate, client: spec) else {
             return withLock {
                 SwitchAttempt(ok: false, error: "unknown_client", message: "未知线路", retryAfterSeconds: nil, log: nil, status: snapshotUnlocked())
             }
         }
+        let why = reason ?? defaultReason(source)
+        let timeout = withLock { config.scriptTimeoutSeconds }
         withLock { busy = true }
-        let switched = runner.run(args)
-        let detected = runner.run(["detect"])
+        let switched = scripts.run(scriptPath: spec.scriptPath, args: args, timeout: timeout)
+        let output = DetectMerge.combined(switched)
+        if switched.code == 0 {
+            _ = detectAllHoldingOp()
+        }
         return withLock {
             busy = false
-            var output = switched.stdout
-            if !switched.stderr.isEmpty { output += switched.stderr }
-            if output.count > 4000 { output = String(output.prefix(4000)) }
-            let from = fields["ACTIVE"] ?? ""
-            _ = applyDetectUnlocked(detected)
+            let from = prepared.2
+            if switched.code != 0 {
+                var existing = observations[client] ?? LineObservation(
+                    id: client,
+                    running: nil,
+                    isCurrent: false,
+                    healthy: nil,
+                    proxy: "",
+                    ok: false,
+                    exitCode: switched.code,
+                    output: output,
+                    error: nil
+                )
+                existing.ok = false
+                existing.exitCode = switched.code
+                existing.output = output
+                existing.error = activationError(switched, output: output)
+                observations[client] = existing
+            }
             lastSwitchAt = clock()
             let entry = appendLogUnlocked(
                 source: source,
@@ -385,8 +444,18 @@ public final class Engine {
                 exitCode: Int(switched.code),
                 output: output
             )
-            lastOutput = output + detected.stdout
-            let message = switched.code == 0 ? "已切换到\(Line.label(for: client))" : "切换到\(Line.label(for: client))失败"
+            let named = label(client)
+            let message: String
+            if switched.code == 0 {
+                message = "已切换到\(named)"
+                lastOutput = output
+            } else {
+                let detail = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                message = detail.isEmpty
+                    ? "切换到\(named)失败（退出码 \(switched.code)）。脚本没有输出。"
+                    : "切换到\(named)失败（退出码 \(switched.code)）。\n\(detail)"
+                lastOutput = message
+            }
             return SwitchAttempt(
                 ok: switched.code == 0,
                 error: switched.code == 0 ? nil : "script_failed",
@@ -396,6 +465,27 @@ public final class Engine {
                 status: snapshotUnlocked()
             )
         }
+    }
+
+    private func defaultReason(_ source: SwitchOrigin) -> String {
+        switch source {
+        case .menu: return "从菜单切换"
+        case .window: return "从主窗口切换"
+        case .hotkey: return "全局快捷键切换"
+        case .cli: return "外部命令行请求切换"
+        case .api: return "外部接口请求切换"
+        case .auto: return "自动换线"
+        case .detect: return "检测"
+        }
+    }
+
+    private func activationError(_ result: CtlResult, output: String) -> String {
+        let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if result.code == 124 { return text.isEmpty ? "脚本超时" : text }
+        if result.code == 125 { return text.isEmpty ? "脚本不可执行" : text }
+        if result.code == 127 { return text.isEmpty ? "脚本不存在" : text }
+        if text.isEmpty { return "激活失败（退出码 \(result.code)）" }
+        return text
     }
 
     private func collectAnomalies() -> [AppEvent] {
@@ -415,24 +505,31 @@ public final class Engine {
         }
     }
 
-    private func applyDetectUnlocked(_ result: CtlResult) -> [AppEvent] {
-        var text = result.stdout
-        if result.code != 0 && !result.stderr.isEmpty { text += result.stderr }
-        if !text.isEmpty { lastOutput = text }
-        let healthy: Bool
-        if result.fields.isEmpty && result.code != 0 {
-            healthy = false
-        } else {
-            fields = result.fields
-            healthy = DetectText.isHealthy(fields)
+    private func applyObservations(_ found: [LineObservation]) -> [AppEvent] {
+        for observation in found {
+            let previous = observations[observation.id]
+            if !observation.ok && (previous?.error != observation.error || previous?.ok != false) {
+                _ = appendLogUnlocked(
+                    source: .detect,
+                    from: currentSummaryUnlocked().id,
+                    to: observation.id,
+                    reason: observation.error ?? "检测失败",
+                    ok: false,
+                    exitCode: Int(observation.exitCode),
+                    output: observation.output
+                )
+            }
+            observations[observation.id] = observation
         }
+        let summary = currentSummaryUnlocked()
+        let healthy = summary.healthy
         if healthy {
             consecutiveDown = 0
         } else {
             consecutiveDown += 1
         }
-        let active = fields["ACTIVE"] ?? ""
-        let record = DetectRecord(at: clock(), active: active, healthy: healthy)
+        if !summary.detail.isEmpty { lastOutput = summary.detail }
+        let record = DetectRecord(at: clock(), active: summary.id, healthy: healthy)
         detectLog.append(record)
         if detectLog.count > JSONLFile.maxCount {
             detectLog = Array(detectLog.suffix(JSONLFile.maxCount))
@@ -440,10 +537,10 @@ public final class Engine {
         JSONLFile.save(detectLog, to: paths.detects)
         var events: [AppEvent] = []
         if let wasHealthy, wasHealthy, !healthy {
-            let label = Line.label(for: active)
+            let name = summary.label
             let body = config.autoSwitchEnabled
-                ? "当前线路已断开（\(label)）。确认后会按规则自动换线。"
-                : "当前线路已断开（\(label)）。自动换线没有打开。"
+                ? "当前线路已断开（\(name)）。确认后会按规则自动换线。"
+                : "当前线路已断开（\(name)）。自动换线没有打开。"
             events.append(AppEvent(title: "换线", body: body, key: "disconnect"))
         }
         wasHealthy = healthy
@@ -451,22 +548,33 @@ public final class Engine {
     }
 
     private func decisionUnlocked() -> PolicyDecision {
-        let fresh = Line.allCases.allSatisfy { freshProbeUnlocked($0.rawValue) != nil }
-        let samples = Line.allCases.compactMap { freshProbeUnlocked($0.rawValue) }
+        let selectable = selectableUnlocked()
+        let fresh = selectable.allSatisfy { freshProbeUnlocked($0.id) != nil }
+        let samples = selectable.compactMap { freshProbeUnlocked($0.id) }
+        let summary = currentSummaryUnlocked()
+        var recommended = recommendationUnlocked()
+        if let value = recommended, !selectable.contains(where: { $0.id == value }) {
+            recommended = nil
+        }
         let input = PolicyInput(
             autoEnabled: config.autoSwitchEnabled,
-            active: fields["ACTIVE"] ?? "",
-            healthy: DetectText.isHealthy(fields),
+            active: summary.id,
+            healthy: summary.healthy,
             consecutiveDown: consecutiveDown,
             debounceFailures: config.debounceFailures,
             cooldownRemaining: cooldownRemainingUnlocked(),
             probes: samples,
             probesAreFresh: fresh,
-            recommended: recommendationUnlocked(),
+            recommended: recommended,
             preferSlackMs: config.preferSlackMs,
-            manualPending: manualPending > 0
+            manualPending: manualPending > 0,
+            clientOrder: selectable.map(\.id)
         )
         return AutoPolicy.decide(input)
+    }
+
+    private func selectableUnlocked() -> [ClientSpec] {
+        ClientCatalog.enabled(in: clients).filter { observations[$0.id]?.ok != false }
     }
 
     private func freshProbeUnlocked(_ client: String) -> ProbeSample? {
@@ -479,7 +587,7 @@ public final class Engine {
         if config.externalAIEnabled, let cachedExternal, clock().timeIntervalSince(cachedExternal.at) < 600 {
             return cachedExternal.report.recommended
         }
-        return Analyzer.report(probes: probeLog, detects: detectLog, switches: switchLog, now: clock()).recommended
+        return Analyzer.report(probes: probeLog, detects: detectLog, switches: switchLog, now: clock(), clients: clients).recommended
     }
 
     private func cooldownRemainingUnlocked() -> Int {
@@ -527,29 +635,52 @@ public final class Engine {
         config.save(to: paths.config)
     }
 
+    private func currentSummaryUnlocked() -> CurrentSummary {
+        CurrentLine.resolve(observations: observations, clients: clients)
+    }
+
+    private func label(_ id: String) -> String {
+        ClientCatalog.label(for: id, in: clients)
+    }
+
     private func snapshotUnlocked() -> AppSnapshot {
-        let active = fields["ACTIVE"] ?? ""
-        let healthy = DetectText.isHealthy(fields)
-        let lines = Line.allCases.map { line in
-            let sample = probes[line.rawValue]
+        let summary = currentSummaryUnlocked()
+        let lines = ClientCatalog.normalize(clients).map { line -> LineStatus in
+            let sample = probes[line.id]
+            let observation = observations[line.id]
+            let scriptError: String
+            if !line.enabled {
+                scriptError = ""
+            } else {
+                scriptError = observation?.error ?? ""
+            }
             return LineStatus(
-                id: line.rawValue,
+                id: line.id,
                 label: line.label,
                 port: line.proxyPort,
                 apiPort: line.apiPort,
-                active: line.rawValue == active,
+                active: line.id == summary.id && !summary.id.isEmpty,
                 latencyMs: sample?.latencyMs,
                 reachable: sample?.reachable,
-                probedAt: sample?.at
+                probedAt: sample?.at,
+                enabled: line.enabled,
+                proxyProtocol: line.proxyProtocol.rawValue,
+                order: line.order,
+                mode: line.mode.rawValue,
+                scriptPath: line.scriptPath,
+                running: observation?.running,
+                scriptOK: observation?.ok ?? true,
+                scriptError: scriptError
             )
         }
+        let synthetic = ["HEALTHY": summary.healthy ? "1" : "0"]
         return AppSnapshot(
             ok: true,
-            title: busy ? "换线·切" : DetectText.title(for: fields),
-            active: active,
-            activeLabel: Line.label(for: active),
-            healthy: healthy,
-            proxy: fields["PROXY"] ?? "",
+            title: busy ? "换线·切" : DetectText.title(for: synthetic),
+            active: summary.id,
+            activeLabel: summary.label,
+            healthy: summary.healthy,
+            proxy: summary.proxy,
             busy: busy,
             autoSwitch: config.autoSwitchEnabled,
             apiEnabled: config.apiEnabled,
@@ -565,7 +696,7 @@ public final class Engine {
             lines: lines,
             lastOutput: lastOutput,
             autoExplanation: explain(decisionUnlocked()),
-            detail: fields["DETAIL"] ?? ""
+            detail: summary.conflict ? summary.detail : ""
         )
     }
 
@@ -576,7 +707,7 @@ public final class Engine {
         case .cooldown(let remaining): return "冷却中，还要 \(remaining) 秒"
         case .noCandidate(let text): return text
         case .needProbes: return "当前线路已确认断开，下次会先测速再决定"
-        case .switchTo(let client, _): return "条件已满足，将切到\(Line.label(for: client))"
+        case .switchTo(let client, _): return "条件已满足，将切到\(label(client))"
         }
     }
 

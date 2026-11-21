@@ -30,7 +30,15 @@ description: 查询和控制本机「换线」App（小火箭、mihomo、极连�
 ~/Applications/换线.app/Contents/MacOS/huanxian switch clash
 ```
 
-`switch` 只能接 `shadowrocket`、`clash` 或 `jilianyun`。
+`switch <id>` 会让换线去调用那条线路自己的脚本（默认三条是 `vpn_ctl.sh switch <id>`）。id 必须已经在换线的线路列表里。不要自己执行 `vpn_ctl.sh switch` 或适配脚本的 `activate`。
+
+只读探测一条线路：
+
+```bash
+~/Applications/换线.app/Contents/MacOS/huanxian detect clash
+```
+
+`detect` 不带参数会汇总全部已启用线路，仍然只读。
 
 ## 规则
 

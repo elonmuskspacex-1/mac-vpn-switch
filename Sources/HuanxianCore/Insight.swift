@@ -120,9 +120,10 @@ public enum InsightMerge {
     public static func apply(rules: AnalysisReport, advice: ModelAdvice, now: Date) -> AnalysisReport {
         var report = rules
         var used = false
-        if let recommended = advice.recommended, Line(rawValue: recommended) != nil {
+        let known = Set(rules.lines.map(\.client))
+        if let recommended = advice.recommended, known.contains(recommended) {
             report.recommended = recommended
-            report.recommendedLabel = Line.label(for: recommended)
+            report.recommendedLabel = rules.lines.first { $0.client == recommended }?.label ?? recommended
             used = true
         }
         if let reasons = advice.reasons?.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }).filter({ !$0.isEmpty }), !reasons.isEmpty {
@@ -130,7 +131,7 @@ public enum InsightMerge {
             used = true
         }
         if let anomalies = advice.anomalies {
-            for anomaly in anomalies where Line(rawValue: anomaly.client) != nil && !anomaly.message.isEmpty {
+            for anomaly in anomalies where known.contains(anomaly.client) && !anomaly.message.isEmpty {
                 report.anomalies.append(anomaly)
                 used = true
             }

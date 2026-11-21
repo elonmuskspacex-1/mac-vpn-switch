@@ -12,6 +12,7 @@ public struct PolicyInput: Equatable {
     public var recommended: String?
     public var preferSlackMs: Int
     public var manualPending: Bool
+    public var clientOrder: [String]
 
     public init(
         autoEnabled: Bool,
@@ -24,7 +25,8 @@ public struct PolicyInput: Equatable {
         probesAreFresh: Bool,
         recommended: String?,
         preferSlackMs: Int,
-        manualPending: Bool
+        manualPending: Bool,
+        clientOrder: [String] = []
     ) {
         self.autoEnabled = autoEnabled
         self.active = active
@@ -37,6 +39,7 @@ public struct PolicyInput: Equatable {
         self.recommended = recommended
         self.preferSlackMs = preferSlackMs
         self.manualPending = manualPending
+        self.clientOrder = clientOrder
     }
 }
 
@@ -62,7 +65,8 @@ public enum AutoPolicy {
         guard let pick = LinePicker.pick(
             probes: input.probes,
             recommended: input.recommended,
-            slackMs: input.preferSlackMs
+            slackMs: input.preferSlackMs,
+            order: input.clientOrder.isEmpty ? ["shadowrocket", "clash", "jilianyun"] : input.clientOrder
         ) else {
             return .noCandidate("没有测速可用的线路")
         }
@@ -78,15 +82,16 @@ public enum LinePicker {
     public static func pick(
         probes: [ProbeSample],
         recommended: String?,
-        slackMs: Int
+        slackMs: Int,
+        order: [String] = ["shadowrocket", "clash", "jilianyun"]
     ) -> (client: String, reason: String)? {
-        let order = Dictionary(uniqueKeysWithValues: Line.allCases.enumerated().map { ($1.rawValue, $0) })
+        let rank = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) })
         let usable = probes.filter { $0.reachable && $0.latencyMs != nil }
         guard let fastest = usable.min(by: { lhs, rhs in
             let left = lhs.latencyMs ?? 0
             let right = rhs.latencyMs ?? 0
             if left != right { return left < right }
-            return (order[lhs.client] ?? 0) < (order[rhs.client] ?? 0)
+            return (rank[lhs.client] ?? 0) < (rank[rhs.client] ?? 0)
         }), let fastMs = fastest.latencyMs else {
             return nil
         }
@@ -95,14 +100,23 @@ public enum LinePicker {
            let chosenMs = chosen.latencyMs,
            chosenMs <= fastMs + slackMs {
             if recommended == fastest.client {
-                return (recommended, "分析首选\(Line.label(for: recommended))，延迟 \(chosenMs) ms，也是测速最低")
+                return (recommended, "分析首选\(label(recommended))，延迟 \(chosenMs) ms，也是测速最低")
             }
             return (
                 recommended,
-                "分析首选\(Line.label(for: recommended))，延迟 \(chosenMs) ms，接近最快的 \(Line.label(for: fastest.client)) \(fastMs) ms"
+                "分析首选\(label(recommended))，延迟 \(chosenMs) ms，接近最快的 \(label(fastest.client)) \(fastMs) ms"
             )
         }
-        return (fastest.client, "\(Line.label(for: fastest.client)) 延迟 \(fastMs) ms，是测速可用线路里最低的")
+        return (fastest.client, "\(label(fastest.client)) 延迟 \(fastMs) ms，是测速可用线路里最低的")
+    }
+
+    private static func label(_ id: String) -> String {
+        switch id {
+        case "shadowrocket": return "小火箭"
+        case "clash": return "mihomo"
+        case "jilianyun": return "极连云"
+        default: return id.isEmpty ? "未知" : id
+        }
     }
 }
 
@@ -112,10 +126,15 @@ public enum ExternalGuard {
         client: String,
         active: String,
         cooldownRemaining: Int,
-        freshProbe: ProbeSample?
+        freshProbe: ProbeSample?,
+        known: Bool = true,
+        enabled: Bool = true
     ) -> (error: String, message: String, retryAfter: Int?)? {
-        guard Line.switchArgs(for: client) != nil else {
+        guard ClientID.isSafe(client), known else {
             return ("unknown_client", "未知线路", nil)
+        }
+        if !enabled {
+            return ("disabled", "这条线路已停用", nil)
         }
         if client == active {
             return ("already_active", "已经是当前线路", nil)

@@ -31,14 +31,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var timer: Timer?
 
     override init() {
-        let runner = ProcessCtlRunner()
+        let runner = ProcessScriptRunner()
         let config = AppConfig.load(from: AppPaths.resolve().config)
         let prober = HTTPProxyProber(
             targetHost: config.probeTargetHost,
             targetPort: config.probeTargetPort,
             path: config.probePath
         )
-        engine = Engine(runner: runner, prober: prober, paths: AppPaths.resolve())
+        engine = Engine(scripts: runner, prober: prober, paths: AppPaths.resolve())
         windowController = MainWindowController()
         super.init()
         wireWindow()
@@ -116,6 +116,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         windowController.onCopyOutput = { [weak self] in self?.copy(self?.engine.snapshot().lastOutput ?? "") }
         windowController.onCopyToken = { [weak self] in self?.copy(self?.engine.apiToken() ?? "") }
+        windowController.onSaveClients = { [weak self] specs in
+            guard let self else { return "窗口已关闭" }
+            let error = self.engine.replaceClients(specs)
+            self.render()
+            return error
+        }
+        windowController.onTestDetect = { [weak self] id in
+            guard let self else { return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                _ = self.engine.testDetect(id)
+                let snap = self.engine.snapshot()
+                DispatchQueue.main.async {
+                    self.applyTitle(snap)
+                    self.render(snap)
+                }
+            }
+        }
         windowController.onOpen = { [weak self] in self?.showWindow() }
     }
 
@@ -130,7 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         head.isEnabled = false
         menu.addItem(head)
         menu.addItem(.separator())
-        for line in snap.lines {
+        for line in snap.lines where line.enabled {
             let item = NSMenuItem(title: line.label, action: #selector(menuSwitch(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = line.id

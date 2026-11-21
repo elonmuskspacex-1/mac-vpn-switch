@@ -26,14 +26,16 @@ Authorization: Bearer <令牌>
 
 | 命令 | 作用 |
 | --- | --- |
-| `status` | 当前状态 JSON |
-| `speedtest` | 测三条本机端口，不改系统代理 |
-| `switch shadowrocket\|clash\|jilianyun` | 手动外部切换 |
-| `logs` | 最近切换记录 |
+| `status` | 当前状态 JSON，含每条线路的脚本错误 |
+| `speedtest` | 测已启用线路的本机端口，不改系统代理 |
+| `switch <线路 id>` | 调用该线路的 activate |
+| `clients` | 线路列表 |
+| `logs` | 最近切换和检测失败记录 |
 | `auto on` / `auto off` | 开关自动换线 |
 | `analyze` | 分析报告 |
 | `metrics` | 原始指标 |
-| `detect` | 只读脚本输出，不走接口 |
+| `detect` | 汇总全部线路的 detect，只读 |
+| `detect <线路 id>` | 只探测这一条，只读 |
 
 `detect` 之外，App 没开或外部控制没开时：
 
@@ -91,13 +93,32 @@ Authorization: Bearer <令牌>
 
 | error | 含义 |
 | --- | --- |
-| `unknown_client` | 不是三个客户端之一 |
+| `unknown_client` | 线路列表里没有这个 id，或 id 含有不允许的字符。不会执行脚本 |
+| `disabled` | 这条线路已停用 |
 | `already_active` | 已经在用这条 |
 | `cooldown` | 冷却中，`retryAfterSeconds` 是剩余秒数 |
 | `target_down` | 有一份新鲜测速，而且不可达 |
-| `script_failed` | 脚本已执行但退出码不是 0 |
+| `script_failed` | 脚本已执行但失败。`message` 和日志里有脚本输出 |
+
+`client` 必须是 `clients.json` 里的 id。换线只调用该线路的 `activate`；vpn_ctl 兼容模式会把它映射成 `vpn_ctl.sh switch <id>`，不会另外实现切换。
 
 冷却默认 90 秒，从最近一次真正执行脚本开始算。不要立刻重试。
+
+## clients
+
+`GET /v1/clients`
+
+返回线路列表：id、显示名、端口、`protocol`（http 或 socks）、可选 `apiPort`、`enabled`、`order`、`mode`（`adapter` 或 `vpn_ctl`）、`scriptPath`。
+
+## detect one
+
+`POST /v1/detect`
+
+```json
+{"id": "clash"}
+```
+
+只跑这一条的 detect，不调用 activate。`ok` 为 false 时 `message` 是脚本错误或输出。命令行对应 `huanxian detect clash`。不带 id 的 `huanxian detect` 汇总全部已启用线路，同样只读。
 
 ## logs
 

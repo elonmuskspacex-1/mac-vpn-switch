@@ -1,51 +1,202 @@
 import Foundation
 
-/// The three local clients. Names passed to `vpn_ctl.sh switch` are exactly these raw values.
-public enum Line: String, Codable, CaseIterable, Equatable {
-    case shadowrocket
-    case clash
-    case jilianyun
+public enum ProxyProtocol: String, Codable, Equatable {
+    case http
+    case socks
+}
 
-    public var label: String {
-        switch self {
-        case .shadowrocket: return "小火箭"
-        case .clash: return "mihomo"
-        case .jilianyun: return "极连云"
+public enum AdapterMode: String, Codable, Equatable {
+    /// `<script> detect|activate|deactivate`
+    case adapter
+    /// Existing `vpn_ctl.sh`: detect stays detect, activate becomes `switch <id>`.
+    case vpnCtl = "vpn_ctl"
+}
+
+public struct ClientSpec: Codable, Equatable {
+    public var id: String
+    public var label: String
+    public var proxyPort: Int
+    public var proxyProtocol: ProxyProtocol
+    public var apiPort: Int?
+    public var enabled: Bool
+    public var order: Int
+    public var mode: AdapterMode
+    public var scriptPath: String
+
+    public init(
+        id: String,
+        label: String,
+        proxyPort: Int,
+        proxyProtocol: ProxyProtocol,
+        apiPort: Int?,
+        enabled: Bool,
+        order: Int,
+        mode: AdapterMode,
+        scriptPath: String
+    ) {
+        self.id = id
+        self.label = label
+        self.proxyPort = proxyPort
+        self.proxyProtocol = proxyProtocol
+        self.apiPort = apiPort
+        self.enabled = enabled
+        self.order = order
+        self.mode = mode
+        self.scriptPath = scriptPath
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case label
+        case proxyPort
+        case proxyProtocol = "protocol"
+        case apiPort
+        case enabled
+        case order
+        case mode
+        case scriptPath
+    }
+}
+
+public enum ClientID {
+    /// Ids are passed to scripts as a single argument. Keep them free of shell syntax.
+    public static func isSafe(_ id: String) -> Bool {
+        guard (1...32).contains(id.count) else { return false }
+        guard let first = id.first, first.isLetter else { return false }
+        return id.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
+    }
+}
+
+public enum ClientCatalog {
+    public static func defaults(vpnCtlPath: String) -> [ClientSpec] {
+        [
+            ClientSpec(
+                id: "shadowrocket",
+                label: "小火箭",
+                proxyPort: 1082,
+                proxyProtocol: .socks,
+                apiPort: nil,
+                enabled: true,
+                order: 0,
+                mode: .vpnCtl,
+                scriptPath: vpnCtlPath
+            ),
+            ClientSpec(
+                id: "clash",
+                label: "mihomo",
+                proxyPort: 7890,
+                proxyProtocol: .http,
+                apiPort: 9090,
+                enabled: true,
+                order: 1,
+                mode: .vpnCtl,
+                scriptPath: vpnCtlPath
+            ),
+            ClientSpec(
+                id: "jilianyun",
+                label: "极连云",
+                proxyPort: 7892,
+                proxyProtocol: .http,
+                apiPort: nil,
+                enabled: true,
+                order: 2,
+                mode: .vpnCtl,
+                scriptPath: vpnCtlPath
+            ),
+        ]
+    }
+
+    public static func loadOrCreate(at url: URL, vpnCtlPath: String) -> [ClientSpec] {
+        let loaded = load(from: url)
+        if loaded.exists {
+            return loaded.clients
+        }
+        let clients = defaults(vpnCtlPath: vpnCtlPath)
+        save(clients, to: url)
+        let adapters = url.deletingLastPathComponent().appendingPathComponent("adapters", isDirectory: true)
+        FileStore.ensureDirectory(adapters)
+        return clients
+    }
+
+    public static func load(from url: URL) -> (exists: Bool, clients: [ClientSpec]) {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return (false, [])
+        }
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONCoders.decoder().decode([ClientSpec].self, from: data) else {
+            return (true, [])
+        }
+        return (true, normalize(decoded))
+    }
+
+    @discardableResult
+    public static func save(_ clients: [ClientSpec], to url: URL) -> [ClientSpec] {
+        let clean = normalize(clients)
+        let encoder = JSONCoders.encoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(clean) {
+            FileStore.write(data, to: url, mode: 0o600)
+        }
+        return clean
+    }
+
+    public static func normalize(_ clients: [ClientSpec]) -> [ClientSpec] {
+        let sorted = clients.sorted { lhs, rhs in
+            if lhs.order != rhs.order { return lhs.order < rhs.order }
+            return lhs.id < rhs.id
+        }
+        return sorted.enumerated().map { index, client in
+            var copy = client
+            copy.order = index
+            copy.label = copy.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            copy.scriptPath = copy.scriptPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            if copy.apiPort == 0 { copy.apiPort = nil }
+            return copy
         }
     }
 
-    /// Local proxy port. Speed tests connect here and nowhere else.
-    public var proxyPort: Int {
-        switch self {
-        case .shadowrocket: return 1082
-        case .clash: return 7890
-        case .jilianyun: return 7892
+    /// Empty string means the list is usable.
+    public static func validationError(_ clients: [ClientSpec]) -> String? {
+        var seen: Set<String> = []
+        for client in clients {
+            if !ClientID.isSafe(client.id) {
+                return "线路 id「\(client.id)」只能以字母开头，后面使用字母、数字、下划线或连字符"
+            }
+            if seen.contains(client.id) {
+                return "线路 id「\(client.id)」重复了"
+            }
+            seen.insert(client.id)
+            if client.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return "\(client.id) 缺少显示名"
+            }
+            if !(1...65535).contains(client.proxyPort) {
+                return "\(client.label) 的本机端口无效"
+            }
+            if let api = client.apiPort, !(1...65535).contains(api) {
+                return "\(client.label) 的 API 端口无效"
+            }
+            let path = client.scriptPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            if path.isEmpty || path.contains("\n") || path.contains("\0") {
+                return "\(client.label) 缺少脚本路径"
+            }
         }
+        return nil
     }
 
-    /// Informational only. The app does not call this port (it may require a secret).
-    public var apiPort: Int? {
-        switch self {
-        case .clash: return 9090
-        default: return nil
-        }
-    }
-
-    public static func label(for id: String) -> String {
-        if let line = Line(rawValue: id) { return line.label }
+    public static func label(for id: String, in clients: [ClientSpec]) -> String {
+        if let label = clients.first(where: { $0.id == id })?.label { return label }
         return id.isEmpty ? "未知" : id
     }
 
-    /// Only these three ids may be passed to `vpn_ctl.sh switch`.
-    public static func switchArgs(for client: String) -> [String]? {
-        guard let line = Line(rawValue: client) else { return nil }
-        return ["switch", line.rawValue]
+    public static func enabled(in clients: [ClientSpec]) -> [ClientSpec] {
+        normalize(clients).filter(\.enabled)
     }
 
-    public static func next(after id: String) -> Line {
-        let all = allCases
-        guard let idx = all.firstIndex(where: { $0.rawValue == id }) else { return .shadowrocket }
-        return all[(idx + 1) % all.count]
+    public static func nextEnabled(after id: String, in clients: [ClientSpec]) -> ClientSpec? {
+        let rows = enabled(in: clients)
+        guard !rows.isEmpty else { return nil }
+        guard let index = rows.firstIndex(where: { $0.id == id }) else { return rows[0] }
+        return rows[(index + 1) % rows.count]
     }
 }
 
@@ -56,12 +207,12 @@ public enum SwitchOrigin: String, Codable, Equatable {
     case cli
     case api
     case auto
+    case detect
 
-    /// Menu, window, and the global hotkey skip cooldown. CLI, API, and auto do not.
     public var respectsGuards: Bool {
         switch self {
         case .cli, .api, .auto: return true
-        case .menu, .window, .hotkey: return false
+        case .menu, .window, .hotkey, .detect: return false
         }
     }
 
@@ -73,11 +224,12 @@ public enum SwitchOrigin: String, Codable, Equatable {
         case .cli: return "外部·命令行"
         case .api: return "外部·接口"
         case .auto: return "自动"
+        case .detect: return "检测"
         }
     }
 }
 
 public enum HotkeySpec {
     public static let display = "⌃⌥⌘S"
-    public static let summary = "全局快捷键 \(display) 按小火箭 → mihomo → 极连云的顺序切到下一条，记为手动切换。"
+    public static let summary = "全局快捷键 \(display) 按已启用线路的排序切到下一条，记为手动切换。"
 }

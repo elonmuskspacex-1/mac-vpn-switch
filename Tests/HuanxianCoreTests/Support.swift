@@ -9,27 +9,35 @@ func makeTempDir() -> URL {
     return url
 }
 
-final class FakeCtl: CtlRunning {
+final class FakeCtl: ScriptRunning {
     var fields: [String: String]
     var calls: [String] = []
     var switchCode: Int32 = 0
     var updateActiveOnSwitch = true
+    var failPaths: Set<String> = []
 
     init(fields: [String: String]) {
         self.fields = fields
     }
 
-    func run(_ args: [String]) -> CtlResult {
+    func run(scriptPath: String, args: [String], timeout: TimeInterval) -> CtlResult {
         calls.append(args.joined(separator: " "))
-        if args.first == "detect" {
+        if failPaths.contains(scriptPath) {
+            return CtlResult(code: 127, stdout: "", stderr: "脚本不存在：\(scriptPath)\n")
+        }
+        if args == ["detect"] {
             let text = fields.keys.sorted().map { "\($0)=\(fields[$0] ?? "")\n" }.joined()
             return CtlResult(code: 0, stdout: text, stderr: "")
         }
-        if args == ["switch", "clash"] || args == ["switch", "shadowrocket"] || args == ["switch", "jilianyun"] {
+        if args.first == "switch", args.count == 2 {
             if switchCode == 0 && updateActiveOnSwitch {
                 fields["ACTIVE"] = args[1]
             }
-            return CtlResult(code: switchCode, stdout: "switched \(args[1])\n", stderr: switchCode == 0 ? "" : "fail\n")
+            let stderr = switchCode == 0 ? "" : "fail \(args[1])\n"
+            return CtlResult(code: switchCode, stdout: switchCode == 0 ? "switched \(args[1])\n" : "", stderr: stderr)
+        }
+        if args == ["activate"] {
+            return CtlResult(code: switchCode, stdout: switchCode == 0 ? "activated\n" : "", stderr: switchCode == 0 ? "" : "activate failed\n")
         }
         return CtlResult(code: 2, stdout: "", stderr: "bad\n")
     }
@@ -44,7 +52,7 @@ final class FakeProber: LatencyProbing {
     var ports: [Int] = []
     private let lock = NSLock()
 
-    func measure(client: String, port: Int, timeout: TimeInterval) -> ProbeSample {
+    func measure(client: String, port: Int, proxyProtocol: ProxyProtocol, timeout: TimeInterval) -> ProbeSample {
         lock.lock()
         ports.append(port)
         let sample = samples[client] ?? ProbeSample(
@@ -79,7 +87,7 @@ func makeEngine(
     let prober = FakeProber()
     let box = Box(now)
     let engine = Engine(
-        runner: ctl,
+        scripts: ctl,
         prober: prober,
         paths: AppPaths(root: dir),
         clock: { box.now },

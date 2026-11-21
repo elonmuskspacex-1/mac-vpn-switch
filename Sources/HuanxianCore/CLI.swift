@@ -8,7 +8,8 @@ public enum CLICommand: Equatable {
     case auto(Bool)
     case analyze
     case metrics
-    case detect
+    case clients
+    case detect(String?)
     case help
 }
 
@@ -30,11 +31,14 @@ public enum CLIParser {
             guard args.count == 1 else { return .failure(CLIParseError(message: usage)) }
             return .success(.speedtest)
         case "switch":
-            guard args.count == 2 else { return .failure(CLIParseError(message: "switch 只能是 shadowrocket、clash、jilianyun")) }
-            guard Line.switchArgs(for: args[1]) != nil else {
-                return .failure(CLIParseError(message: "switch 只能是 shadowrocket、clash、jilianyun"))
+            guard args.count == 2 else { return .failure(CLIParseError(message: "用法：switch <线路 id>")) }
+            guard ClientID.isSafe(args[1]) else {
+                return .failure(CLIParseError(message: "线路 id 只能以字母开头，后面使用字母、数字、下划线或连字符"))
             }
             return .success(.switchTo(args[1]))
+        case "clients":
+            guard args.count == 1 else { return .failure(CLIParseError(message: usage)) }
+            return .success(.clients)
         case "logs":
             guard args.count == 1 else { return .failure(CLIParseError(message: usage)) }
             return .success(.logs)
@@ -50,8 +54,11 @@ public enum CLIParser {
             guard args.count == 1 else { return .failure(CLIParseError(message: usage)) }
             return .success(.metrics)
         case "detect":
-            guard args.count == 1 else { return .failure(CLIParseError(message: usage)) }
-            return .success(.detect)
+            if args.count == 1 { return .success(.detect(nil)) }
+            guard args.count == 2, ClientID.isSafe(args[1]) else {
+                return .failure(CLIParseError(message: "用法：detect [线路 id]，只读，不改系统代理"))
+            }
+            return .success(.detect(args[1]))
         default:
             return .failure(CLIParseError(message: usage))
         }
@@ -61,12 +68,13 @@ public enum CLIParser {
     用法：
       huanxian status
       huanxian speedtest
-      huanxian switch <shadowrocket|clash|jilianyun>
+      huanxian switch <线路 id>
       huanxian logs
       huanxian auto on|off
       huanxian analyze
       huanxian metrics
-      huanxian detect
+      huanxian clients
+      huanxian detect [线路 id]
     除 detect 外，这些命令都通过 127.0.0.1 上的本地接口控制正在运行的换线。detect 只读，不改系统代理。
     """
 }
@@ -86,7 +94,7 @@ public enum CLIMain {
         _ args: [String],
         paths: AppPaths? = nil,
         env: [String: String]? = nil,
-        runner: CtlRunning? = nil
+        scripts: ScriptRunning? = nil
     ) -> CLIResult {
         let env = env ?? ProcessInfo.processInfo.environment
         let paths = paths ?? AppPaths.resolve(env: env)
@@ -95,24 +103,34 @@ public enum CLIMain {
             return CLIResult(code: 2, body: jsonError("usage", error.message))
         case .success(.help):
             return CLIResult(code: 0, body: CLIParser.usage + "\n")
-        case .success(.detect):
-            return detect(env: env, runner: runner)
+        case .success(.detect(let id)):
+            return detect(id: id, paths: paths, env: env, scripts: scripts)
         case .success(let command):
             return remote(command, paths: paths)
         }
     }
 
-    private static func detect(env: [String: String], runner: CtlRunning?) -> CLIResult {
-        let ctl = runner ?? ProcessCtlRunner(env: env)
-        let result = ctl.run(["detect"])
-        let active = result.fields["ACTIVE"] ?? "unknown"
-        let state = DetectText.isHealthy(result.fields) ? "通" : "断"
-        var text = result.stdout
-        if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
-        text += "当前客户端=\(active)\n状态=\(state)\n"
-        if result.code != 0 && !result.stderr.isEmpty { text += result.stderr }
-        let code: Int32 = result.code == 0 ? 0 : result.code
-        return CLIResult(code: code, body: text)
+    private static func detect(id: String?, paths: AppPaths, env: [String: String], scripts: ScriptRunning?) -> CLIResult {
+        let vpn = CtlPath.resolve(env: env, home: NSHomeDirectory())
+        let clients = ClientCatalog.loadOrCreate(at: paths.clients, vpnCtlPath: vpn)
+        let runner = scripts ?? ProcessScriptRunner(env: env)
+        let timeout = AppConfig.load(from: paths.config).scriptTimeoutSeconds
+        let rows = id == nil ? clients : clients.filter { $0.id == id }
+        if let id, rows.isEmpty {
+            return CLIResult(code: 2, body: jsonError("unknown_client", "线路列表里没有 \(id)"))
+        }
+        let found = CatalogDetector.detect(clients: rows, scripts: runner, timeout: timeout)
+        let summary = CurrentLine.resolve(observations: Dictionary(uniqueKeysWithValues: found.map { ($0.id, $0) }), clients: rows)
+        var text = ""
+        for line in found {
+            let state = line.ok ? (line.isCurrent ? "当前" : "不是当前") : "失败"
+            text += "\(line.id) \(state)\n"
+            if let error = line.error, !error.isEmpty { text += error + "\n" }
+        }
+        text += "当前客户端=\(summary.id.isEmpty ? "unknown" : summary.id)\n"
+        text += "状态=\(summary.healthy ? "通" : "断")\n"
+        let failed = found.contains { !$0.ok }
+        return CLIResult(code: failed && found.allSatisfy { !$0.ok } ? 1 : 0, body: text)
     }
 
     private static func remote(_ command: CLICommand, paths: AppPaths) -> CLIResult {
@@ -135,7 +153,13 @@ public enum CLIMain {
         case .speedtest:
             response = call("POST", "/v1/speedtest", Data())
         case .switchTo(let client):
+            let known = ClientCatalog.load(from: paths.clients).clients
+            if !known.contains(where: { $0.id == client }) {
+                return CLIResult(code: 2, body: jsonError("unknown_client", "线路列表里没有 \(client)。先在换线里添加这条线路。"))
+            }
             response = call("POST", "/v1/switch", Data("{\"client\":\"\(client)\"}".utf8))
+        case .clients:
+            response = call("GET", "/v1/clients", nil)
         case .logs:
             response = call("GET", "/v1/logs?limit=100", nil)
         case .auto(let enabled):

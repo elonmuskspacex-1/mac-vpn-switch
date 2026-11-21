@@ -6,20 +6,19 @@ Mac 菜单栏 App。在小火箭、mihomo、极连云之间查看状态、测速
 显示名：换线  
 包名：`local.huanxian.mac-vpn-switch`
 
-本程序不存订阅、不存密钥、不内置节点。真正的检测和切换只调用本机已有脚本：
+本程序不存订阅、不存密钥、不内置节点。每条线路有自己的适配脚本。换线只负责调用脚本和展示结果，不自己改系统代理。
+
+默认的三条线路用「vpn_ctl 兼容模式」，继续调用你已经有的脚本，不会改它，也不会把它复制进仓库：
 
 `~/.hermes/skills/devops/vpn-stability-agent/scripts/vpn_ctl.sh`
 
-- `vpn_ctl.sh detect` 只读，输出 `KEY=VALUE`
-- `vpn_ctl.sh switch clash|shadowrocket|jilianyun` 会改系统代理
-
-三条线路：
-
-| 界面名 | 脚本参数 | 本机代理端口 | 说明 |
+| 界面名 | id | 本机代理端口 | 兼容模式怎么切 |
 | --- | --- | --- | --- |
-| 小火箭 | `shadowrocket` | 1082 | |
-| mihomo | `clash` | 7890 | 控制器 API 9090 只作显示，App 不连接、不读取密钥 |
-| 极连云 | `jilianyun` | 7892 | |
+| 小火箭 | `shadowrocket` | 1082（socks） | `vpn_ctl.sh switch shadowrocket` |
+| mihomo | `clash` | 7890（http） | `vpn_ctl.sh switch clash`。API 9090 只显示，不连接 |
+| 极连云 | `jilianyun` | 7892（http） | `vpn_ctl.sh switch jilianyun` |
+
+这三条的 `detect` 仍是 `vpn_ctl.sh detect`。同一个脚本只跑一次，再按 `ACTIVE=` 分给三条线路。线路列表在 `~/Library/Application Support/换线/clients.json`，第一次打开时如果文件不存在才会写这三条。
 
 ## 安装
 
@@ -31,7 +30,7 @@ make install
 open ~/Applications/换线.app
 ```
 
-`make install` 装到 `~/Applications/换线.app`。它不会把技能写进 `~/.hermes`，也不会执行 `switch`。
+`make install` 只把 App 装到 `~/Applications/换线.app`。它不写 `~/.hermes`，不覆盖 `~/Library/Application Support/换线/` 里已有的 `clients.json` 和适配脚本，也不执行 `switch` 或 `activate`。
 
 菜单栏没有 Dock 图标（`LSUIElement`）。图标文案是「换线·通」或「换线·断」，切换过程中是「换线·切」。
 
@@ -39,18 +38,34 @@ open ~/Applications/换线.app
 
 点菜单里的「打开主窗口」。窗口里能看到：
 
-- 当前在用哪一条，以及通或断
-- 三条线路各自的本机端口、最近一次延迟、是否可达
+- 当前在用哪一条（由各脚本的 detect 汇总；有冲突会写出来），以及通或断
+- 每条线路的本机端口、协议、最近一次延迟、脚本是否失败
 - 测速、刷新、切换按钮
 - 自动换线、开机自启、全局快捷键、外部控制、外部分析的开关
 - 本机规则分析
 - 切换记录，可以选中复制，也可以按按钮复制
 
-菜单里仍然可以直接切换三条线路、测速、刷新、开关自动换线、复制上次脚本输出和切换记录。
+菜单里可以切换已启用的线路、测速、刷新、开关自动换线、复制上次脚本输出和切换记录。
+
+主窗口可以增删改线路并保存：id、显示名、本机端口、协议（http 或 socks）、可选 API 端口、是否启用、脚本路径、模式（适配脚本或 vpn_ctl 兼容）。「试一下 detect」只跑这条线路的 detect。添加时会提示：切换仍由脚本完成，脚本不认识的 id 会失败，脚本输出会留在这一行和切换记录里。
+
+## 加一个新客户端
+
+1. 复制仓库里的 `adapters/template.sh` 到 `~/Library/Application Support/换线/adapters/`，按注释实现 `detect` 和 `activate`，然后 `chmod +x`。不要把订阅、密钥、节点写进去。
+2. 在换线主窗口里添加一条线路，模式选「适配脚本」，填上这个脚本的路径和 id，保存。
+
+脚本约定：
+
+- `脚本 detect` 只读，打印 `KEY=VALUE`。至少要有 `RUNNING=1|0`（进程是否在）和 `ACTIVE=1|0`（是否正是当前系统代理）。可选 `HEALTHY`、`PROXY`、`DETAIL`。
+- `脚本 activate` 把系统代理切到这个客户端。换线切换时只调用目标线路的 activate，不自己实现切换。
+- `脚本 deactivate` 可选。换线轮换时不调用它。
+- 退出码 0 是成功。其它退出码、脚本不存在、不可执行或超时，都只记在这一条上，界面和切换记录里能看到脚本输出。
+
+vpn_ctl 兼容模式没有单独的 activate：换线把 activate 映射成原来的 `vpn_ctl.sh switch <id>`。
 
 ## 测速
 
-「测速」对三条线路各自的 `127.0.0.1` 端口做探测：先按 HTTP 代理发请求，不成再按 SOCKS5 握手。默认目标是 `www.gstatic.com:80/generate_204`，只用来测延迟，可以在配置文件里改 `probeTargetHost`、`probeTargetPort`、`probePath`。
+「测速」对已启用线路各自的 `127.0.0.1` 端口做探测，协议用线路里写的 http 或 socks。默认目标是 `www.gstatic.com:80/generate_204`，只用来测延迟，可以在配置文件里改 `probeTargetHost`、`probeTargetPort`、`probePath`。
 
 测速不会调用 `vpn_ctl.sh switch`，也不会改系统代理。端口不是 `127.0.0.1` 时直接拒绝。
 
@@ -68,7 +83,7 @@ open ~/Applications/换线.app
 
 1. 当前线路连续 2 次检测为断。一次抖动不会切。
 2. 距离上一次真正执行过的切换已经超过 90 秒。失败的脚本调用也计入冷却，避免来回打脚本。
-3. 三条线路都有 60 秒内的测速结果。没有的话先测速。测速本身不切换。
+3. 已启用、并且脚本检测没有失败的线路，都有 60 秒内的测速结果。没有的话先测速。测速本身不调用 activate。停用的线路和脚本失败的线路会被跳过。
 4. 至少有一条测速通过。都不可达就不切。
 5. 选中的线路不是当前这条。
 
@@ -101,7 +116,7 @@ plist 里只有 App 可执行文件路径，没有订阅、密钥或令牌。
 
 ## 全局快捷键
 
-默认打开。`⌃⌥⌘S`（Control、Option、Command 和 S）按小火箭 → mihomo → 极连云的顺序切到下一条，记为手动切换，不受冷却限制。可以在主窗口关掉。
+默认打开。`⌃⌥⌘S`（Control、Option、Command 和 S）按已启用线路的排序切到下一条，记为手动切换，不受冷却限制。可以在主窗口关掉。
 
 ## 外部控制
 

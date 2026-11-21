@@ -9,6 +9,14 @@ public struct LineStatus: Codable, Equatable {
     public var latencyMs: Int?
     public var reachable: Bool?
     public var probedAt: Date?
+    public var enabled: Bool
+    public var proxyProtocol: String
+    public var order: Int
+    public var mode: String
+    public var scriptPath: String
+    public var running: Bool?
+    public var scriptOK: Bool
+    public var scriptError: String
 
     public init(
         id: String,
@@ -18,7 +26,15 @@ public struct LineStatus: Codable, Equatable {
         active: Bool,
         latencyMs: Int?,
         reachable: Bool?,
-        probedAt: Date?
+        probedAt: Date?,
+        enabled: Bool = true,
+        proxyProtocol: String = "http",
+        order: Int = 0,
+        mode: String = "vpn_ctl",
+        scriptPath: String = "",
+        running: Bool? = nil,
+        scriptOK: Bool = true,
+        scriptError: String = ""
     ) {
         self.id = id
         self.label = label
@@ -28,6 +44,14 @@ public struct LineStatus: Codable, Equatable {
         self.latencyMs = latencyMs
         self.reachable = reachable
         self.probedAt = probedAt
+        self.enabled = enabled
+        self.proxyProtocol = proxyProtocol
+        self.order = order
+        self.mode = mode
+        self.scriptPath = scriptPath
+        self.running = running
+        self.scriptOK = scriptOK
+        self.scriptError = scriptError
     }
 }
 
@@ -75,6 +99,17 @@ public struct MetricsDump: Codable, Equatable {
 public struct AnalyzeEnvelope: Codable, Equatable {
     public var ok: Bool
     public var report: AnalysisReport
+}
+
+public struct ClientListEnvelope: Codable, Equatable {
+    public var ok: Bool
+    public var clients: [ClientSpec]
+}
+
+public struct DetectOneEnvelope: Codable, Equatable {
+    public var ok: Bool
+    public var line: LineStatus?
+    public var message: String
 }
 
 public struct LogEnvelope: Codable, Equatable {
@@ -126,6 +161,17 @@ public enum APIRouter {
         case ("GET", "/v1/metrics"):
             let limit = Int(request.query["limit"] ?? "") ?? 200
             return .json(200, engine.metrics(limit: limit))
+        case ("GET", "/v1/clients"):
+            return .json(200, ClientListEnvelope(ok: true, clients: engine.currentClients()))
+        case ("POST", "/v1/detect"):
+            guard let id = jsonString(request.body, key: "id") else {
+                return .message(400, error: "bad_request", message: "需要 id")
+            }
+            guard let line = engine.testDetect(id) else {
+                return .message(200, error: "unknown_client", message: "线路列表里没有 \(id)")
+            }
+            let snap = engine.snapshot().lines.first { $0.id == id }
+            return .json(200, DetectOneEnvelope(ok: line.ok, line: snap, message: line.error ?? line.output))
         default:
             return .message(404, error: "not_found", message: "未知路径")
         }

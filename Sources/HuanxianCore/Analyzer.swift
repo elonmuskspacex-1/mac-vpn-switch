@@ -162,24 +162,26 @@ public enum Analyzer {
         detects: [DetectRecord],
         switches: [SwitchLogEntry],
         now: Date,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        clients: [ClientSpec] = ClientCatalog.defaults(vpnCtlPath: "")
     ) -> AnalysisReport {
         let useProbes = within(probes.map(\.at), now: now) ? probes.filter { now.timeIntervalSince($0.at) <= AnalysisRules.window } : probes
         let useDetects = within(detects.map(\.at), now: now) ? detects.filter { now.timeIntervalSince($0.at) <= AnalysisRules.window } : detects
         var lines: [LineReport] = []
         var jittery: [String] = []
         var anomalies: [Anomaly] = []
-        for line in Line.allCases {
-            let samples = useProbes.filter { $0.client == line.rawValue }
+        let catalog = ClientCatalog.normalize(clients)
+        for line in catalog {
+            let samples = useProbes.filter { $0.client == line.id }
             let reached = samples.filter(\.reachable)
             let latencies = reached.compactMap(\.latencyMs).sorted()
             let availability = samples.isEmpty ? 0 : Double(reached.count) / Double(samples.count)
             let median = percentile(latencies, 0.5)
             let p95 = percentile(latencies, 0.95)
             let jitter = (median != nil && p95 != nil) ? max(0, p95! - median!) : nil
-            let disconnects = disconnectCount(line.rawValue, detects: useDetects)
+            let disconnects = disconnectCount(line.id, detects: useDetects)
             lines.append(LineReport(
-                client: line.rawValue,
+                client: line.id,
                 label: line.label,
                 samples: samples.count,
                 availability: availability,
@@ -189,10 +191,10 @@ public enum Analyzer {
                 disconnects: disconnects
             ))
             if let jitter, samples.count >= AnalysisRules.minSamplesForJitter, jitter >= AnalysisRules.jitterFlagMs {
-                jittery.append(line.rawValue)
+                jittery.append(line.id)
                 anomalies.append(Anomaly(
-                    id: "jitter:\(line.rawValue)",
-                    client: line.rawValue,
+                    id: "jitter:\(line.id)",
+                    client: line.id,
                     kind: "jitter",
                     message: "\(line.label) 延迟抖动偏大（约 \(jitter) ms）。"
                 ))
@@ -201,8 +203,8 @@ public enum Analyzer {
                let median, samples.count >= AnalysisRules.minSamplesForJitter,
                latestMs >= max(AnalysisRules.latencySpikeFloorMs, median * 2) {
                 anomalies.append(Anomaly(
-                    id: "latency:\(line.rawValue)",
-                    client: line.rawValue,
+                    id: "latency:\(line.id)",
+                    client: line.id,
                     kind: "latency_spike",
                     message: "\(line.label) 最近延迟 \(latestMs) ms，高于平时的 \(median) ms。"
                 ))
@@ -213,8 +215,8 @@ public enum Analyzer {
                 let recentRate = Double(recentOK) / Double(recent.count)
                 if availability >= 0.8 && recentRate < 0.5 {
                     anomalies.append(Anomaly(
-                        id: "drop:\(line.rawValue)",
-                        client: line.rawValue,
+                    id: "drop:\(line.id)",
+                    client: line.id,
                         kind: "availability_drop",
                         message: "\(line.label) 最近几次测速失败变多。"
                     ))
@@ -222,7 +224,7 @@ public enum Analyzer {
             }
         }
         if let last = useDetects.last, !last.healthy {
-            let label = Line.label(for: last.active)
+            let label = ClientCatalog.label(for: last.active, in: catalog)
             anomalies.append(Anomaly(
                 id: "down:\(last.active)",
                 client: last.active,
@@ -230,7 +232,7 @@ public enum Analyzer {
                 message: "当前线路\(label)处于断开状态。"
             ))
         }
-        let hours = bestHours(probes: useProbes, calendar: calendar)
+        let hours = bestHours(probes: useProbes, calendar: calendar, clients: catalog)
         let recommended = choose(lines)
         var reasons: [String] = []
         if lines.allSatisfy({ $0.samples == 0 }) {
@@ -246,7 +248,7 @@ public enum Analyzer {
             reasons.append("还没有测通的线路。")
         }
         for id in jittery {
-            reasons.append("\(Line.label(for: id)) 经常抖动。")
+            reasons.append("\(ClientCatalog.label(for: id, in: catalog)) 经常抖动。")
         }
         for hour in hours {
             reasons.append(String(format: "%02d 点 %@ 更稳。", hour.hour, hour.label))
@@ -263,7 +265,7 @@ public enum Analyzer {
             bestByHour: hours,
             jittery: jittery,
             recommended: recommended,
-            recommendedLabel: recommended.map(Line.label(for:)),
+            recommendedLabel: recommended.map { ClientCatalog.label(for: $0, in: catalog) },
             reasons: reasons,
             anomalies: anomalies,
             switchCount: switches.count
@@ -314,7 +316,7 @@ public enum Analyzer {
         }?.0.client
     }
 
-    private static func bestHours(probes: [ProbeSample], calendar: Calendar) -> [HourPick] {
+    private static func bestHours(probes: [ProbeSample], calendar: Calendar, clients: [ClientSpec]) -> [HourPick] {
         var buckets: [Int: [ProbeSample]] = [:]
         for sample in probes {
             let hour = calendar.component(.hour, from: sample.at)
@@ -324,8 +326,8 @@ public enum Analyzer {
         for hour in buckets.keys.sorted() {
             let samples = buckets[hour] ?? []
             var best: (String, Double, Double, Int?)?
-            for line in Line.allCases {
-                let rows = samples.filter { $0.client == line.rawValue }
+            for line in clients where line.enabled {
+                let rows = samples.filter { $0.client == line.id }
                 guard rows.count >= AnalysisRules.minHourSamples else { continue }
                 let ok = rows.filter(\.reachable)
                 let availability = Double(ok.count) / Double(rows.count)
@@ -333,14 +335,14 @@ public enum Analyzer {
                 var score = availability * 1000
                 if let median { score -= Double(median) }
                 if best == nil || score > best!.1 {
-                    best = (line.rawValue, score, availability, median)
+                    best = (line.id, score, availability, median)
                 }
             }
             if let best {
                 picks.append(HourPick(
                     hour: hour,
                     client: best.0,
-                    label: Line.label(for: best.0),
+                    label: ClientCatalog.label(for: best.0, in: clients),
                     availability: best.2,
                     medianMs: best.3
                 ))
@@ -372,7 +374,7 @@ public enum AnalysisText {
         if report.jittery.isEmpty {
             lines.append("抖动：没有明显经常抖动的线路。")
         } else {
-            lines.append("抖动：\(report.jittery.map(Line.label(for:)).joined(separator: "、"))")
+            lines.append("抖动：\(report.jittery.joined(separator: "、"))")
         }
         if report.bestByHour.isEmpty {
             lines.append("时段：样本还不够。")
@@ -402,8 +404,8 @@ public enum LogText {
         let formatter = ISO8601DateFormatter()
         return entries.map { entry in
             let mark = entry.ok ? "成功" : "未完成"
-            let from = Line.label(for: entry.fromClient)
-            let to = Line.label(for: entry.toClient)
+            let from = entry.fromClient.isEmpty ? "未知" : entry.fromClient
+            let to = entry.toClient.isEmpty ? "未知" : entry.toClient
             var block = "\(formatter.string(from: entry.at))  \(entry.sourceLabel)  \(from) -> \(to)  \(mark)"
             block += "\n原因：\(entry.reason)"
             if !entry.output.isEmpty {

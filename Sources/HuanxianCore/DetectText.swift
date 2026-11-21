@@ -69,19 +69,24 @@ public struct ProcessCtlRunner: CtlRunning {
     }
 
     public func run(_ args: [String]) -> CtlResult {
-        guard let command = args.first, command == "detect" || command == "switch" else {
+        guard let command = args.first,
+              command == "detect" || command == "switch" || command == "activate" || command == "deactivate" else {
             return CtlResult(code: 2, stdout: "", stderr: "unsupported ctl command\n")
         }
-        if command == "switch" {
+        if command == "switch" || command == "activate" || command == "deactivate" {
             if forbidSwitch {
                 return CtlResult(
                     code: 126,
                     stdout: "",
-                    stderr: "forbidden: switch blocked by HUANXIAN_FORBID_SWITCH\n"
+                    stderr: "forbidden: activate blocked by HUANXIAN_FORBID_SWITCH\n"
                 )
             }
-            guard args.count == 2, Line.switchArgs(for: args[1]) != nil else {
-                return CtlResult(code: 2, stdout: "", stderr: "rejected client\n")
+            if command == "switch" {
+                guard args.count == 2, ClientID.isSafe(args[1]) else {
+                    return CtlResult(code: 2, stdout: "", stderr: "rejected client\n")
+                }
+            } else if args.count != 1 {
+                return CtlResult(code: 2, stdout: "", stderr: "rejected script args\n")
             }
         } else if args.count != 1 {
             return CtlResult(code: 2, stdout: "", stderr: "rejected detect args\n")

@@ -80,6 +80,61 @@ final class EngineTests: XCTestCase {
         XCTAssertFalse(second.contains { $0.key == "disconnect" })
     }
 
+    func testUnknownIDAndDisabledLineAndScriptFailure() {
+        let (engine, ctl, prober, _, _) = makeEngine(fields: [
+            "ACTIVE": "clash",
+            "HEALTHY": "0",
+            "PROXY": "http://127.0.0.1:7890",
+        ])
+        let unknown = engine.switchLine("nope", source: .api, reason: nil)
+        XCTAssertEqual(unknown.error, "unknown_client")
+        let injected = engine.switchLine("clash; rm", source: .menu, reason: nil)
+        XCTAssertEqual(injected.error, "unknown_client")
+        XCTAssertTrue(ctl.switchCalls().isEmpty)
+
+        var rows = engine.currentClients()
+        if let index = rows.firstIndex(where: { $0.id == "shadowrocket" }) {
+            rows[index].enabled = false
+        }
+        rows.append(ClientSpec(
+            id: "other",
+            label: "另一条",
+            proxyPort: 7001,
+            proxyProtocol: .http,
+            apiPort: nil,
+            enabled: true,
+            order: 3,
+            mode: .adapter,
+            scriptPath: "/tmp/missing-adapter.sh"
+        ))
+        XCTAssertNil(engine.replaceClients(rows))
+        ctl.failPaths = ["/tmp/missing-adapter.sh"]
+        _ = engine.setAuto(true)
+        prober.samples = [
+            "shadowrocket": sample("shadowrocket", ms: 10),
+            "clash": sample("clash", ms: 200),
+            "jilianyun": sample("jilianyun", ms: 80),
+        ]
+        _ = engine.tick()
+        let afterDetect = engine.snapshot()
+        XCTAssertEqual(afterDetect.active, "clash")
+        XCTAssertEqual(afterDetect.lines.first { $0.id == "other" }?.scriptOK, false)
+        XCTAssertTrue(afterDetect.lines.first { $0.id == "other" }?.scriptError.contains("不存在") == true)
+        XCTAssertEqual(afterDetect.lines.first { $0.id == "clash" }?.scriptOK, true)
+        _ = engine.tick()
+        XCTAssertEqual(ctl.switchCalls(), ["switch jilianyun"])
+        XCTAssertFalse(prober.ports.contains(1082))
+        XCTAssertFalse(prober.ports.contains(7001))
+        XCTAssertTrue(engine.logsText().contains("不存在"))
+
+        ctl.switchCode = 9
+        let failed = engine.switchLine("clash", source: .window, reason: nil)
+        XCTAssertFalse(failed.ok)
+        XCTAssertTrue(failed.message.contains("fail clash"))
+        XCTAssertTrue(engine.logsText().contains("fail clash"))
+        XCTAssertEqual(engine.snapshot().lines.first { $0.id == "jilianyun" }?.scriptOK, true)
+    }
+
     func testLogsRoundTripAndInjectionRejected() {
         let (engine, ctl, _, dir, box) = makeEngine()
         let bad = engine.switchLine("clash; rm", source: .api, reason: nil)
@@ -91,7 +146,7 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(text.contains("手动·快捷键"))
         XCTAssertTrue(text.contains("switched shadowrocket"))
         let reloaded = Engine(
-            runner: ctl,
+            scripts: ctl,
             prober: FakeProber(),
             paths: AppPaths(root: dir),
             clock: { box.now },
@@ -240,15 +295,15 @@ final class ProbeAndInsightTests: XCTestCase {
         let proxy = try OneShotHTTP()
         defer { proxy.stop() }
         let prober = HTTPProxyProber(proxyHost: "127.0.0.1", targetHost: "127.0.0.1", targetPort: 9, path: "/generate_204")
-        let sample = prober.measure(client: "clash", port: proxy.port, timeout: 2)
+        let sample = prober.measure(client: "clash", port: proxy.port, proxyProtocol: .http, timeout: 2)
         XCTAssertTrue(sample.reachable, sample.error ?? "")
         XCTAssertNotNil(sample.latencyMs)
         let blocked = prober
         blocked.proxyHost = "8.8.8.8"
-        let refused = blocked.measure(client: "clash", port: 7890, timeout: 2)
+        let refused = blocked.measure(client: "clash", port: 7890, proxyProtocol: .http, timeout: 2)
         XCTAssertFalse(refused.reachable)
         XCTAssertEqual(refused.error, "probe_host_not_loopback")
-        let closed = HTTPProxyProber().measure(client: "clash", port: proxy.closedPort, timeout: 0.4)
+        let closed = HTTPProxyProber().measure(client: "clash", port: proxy.closedPort, proxyProtocol: .http, timeout: 0.4)
         XCTAssertFalse(closed.reachable)
     }
 
@@ -256,7 +311,7 @@ final class ProbeAndInsightTests: XCTestCase {
         let proxy = try OneShotSOCKS()
         defer { proxy.stop() }
         let prober = HTTPProxyProber(proxyHost: "127.0.0.1", targetHost: "example.test", targetPort: 80, path: "/generate_204")
-        let sample = prober.measure(client: "shadowrocket", port: proxy.port, timeout: 2)
+        let sample = prober.measure(client: "shadowrocket", port: proxy.port, proxyProtocol: .socks, timeout: 2)
         XCTAssertTrue(sample.reachable, sample.error ?? "")
     }
 
@@ -267,7 +322,7 @@ final class ProbeAndInsightTests: XCTestCase {
         let advice = #"{"choices":[{"message":{"content":"{\"recommended\":\"jilianyun\",\"reasons\":[\"看数字\"],\"anomalies\":[{\"id\":\"x\",\"client\":\"nope\",\"kind\":\"jitter\",\"message\":\"忽略\"},{\"id\":\"y\",\"client\":\"jilianyun\",\"kind\":\"jitter\",\"message\":\"极连云不稳\"}]}"}}]}"#
         transport.result = .success(Data(advice.utf8))
         let engine = Engine(
-            runner: ctl,
+            scripts: ctl,
             prober: FakeProber(),
             paths: AppPaths(root: dir),
             env: ["HUANXIAN_AI_API_KEY": "super-secret-key"],
@@ -277,7 +332,7 @@ final class ProbeAndInsightTests: XCTestCase {
         XCTAssertNil(error)
         XCTAssertEqual(engine.setExternalAI(enabled: true, endpoint: "file:///tmp/x", model: nil), "外部分析地址需要是 http 或 https")
         let disabled = Engine(
-            runner: ctl,
+            scripts: ctl,
             prober: FakeProber(),
             paths: AppPaths(root: makeTempDir()),
             env: [:],

@@ -24,7 +24,7 @@ install: app
 	cp -R "$(APP)" "$(INSTALL)"
 	if [ "$$(uname)" = "Darwin" ]; then xattr -cr "$(INSTALL)" || true; codesign --force --deep --sign - "$(INSTALL)"; fi
 
-# swift test does not run vpn_ctl.sh switch. HUANXIAN_FORBID_SWITCH is a second latch.
+# swift test does not run switch or activate. HUANXIAN_FORBID_SWITCH blocks both.
 test:
 	HUANXIAN_FORBID_SWITCH=1 swift test
 	if [ "$$(uname)" = "Darwin" ]; then $(MAKE) build; fi
