@@ -467,10 +467,12 @@ public enum NativeLogic {
             let port = (endpoint?.mixedPort ?? 0) > 0 ? endpoint!.mixedPort : client.proxyPort
             let owner = port > 0 ? system.listener(port: port) : nil
             let processUp = processRunning(client, system) || endpoint?.running == true
-            var current = isCurrent(client, system)
-            if let endpoint, proxyMatches(system, port: endpoint.mixedPort) { current = true }
+            var current = proxyMatches(system, port: port)
+            if client.id == "shadowrocket", tunRouteIsCurrent(system) { current = true }
             if let endpoint, endpoint.nodePorts.contains(where: { proxyMatches(system, port: $0) }) { current = true }
-            if let endpoint, endpoint.tun, system.defaultInterface.lowercased().hasPrefix("utun"), !system.httpEnabled, !system.httpsEnabled, !system.socksEnabled, !system.processes.contains(where: { $0.lowercased().contains("macpacket") }) {
+            if !system.httpEnabled && !system.httpsEnabled && !system.socksEnabled,
+               let endpoint, endpoint.tun, system.defaultInterface.lowercased().hasPrefix("utun"),
+               !system.processes.contains(where: { $0.lowercased().contains("macpacket") }) {
                 current = true
             }
             var notes: [String] = []
@@ -505,7 +507,7 @@ public enum NativeLogic {
                 running: running,
                 isCurrent: current,
                 healthy: current ? (detail.contains("没有可用节点") ? false : true) : nil,
-                proxy: current && port > 0 ? "127.0.0.1:\(port)" : "",
+                proxy: current ? StatusText.systemProxy(system) : "",
                 ok: true,
                 exitCode: 0,
                 output: detail,
@@ -884,7 +886,7 @@ public final class DarwinNativeControl: NativeControlling {
         let tuns = IfconfigText.tuns(from: runProgram("/sbin/ifconfig", ["-a"]))
         let records = DarwinProcesses.records()
         let names = records.map(\.name)
-        return SystemView(
+        var view = SystemView(
             httpEnabled: NetworksetupText.enabled(from: web),
             httpHost: NetworksetupText.server(from: web),
             httpPort: NetworksetupText.port(from: web),
@@ -903,6 +905,18 @@ public final class DarwinNativeControl: NativeControlling {
             records: records,
             unixSockets: unixSockets(for: records)
         )
+        if let live = ScutilProxyText.read(runProgram("/usr/sbin/scutil", ["--proxy"])) {
+            view.httpEnabled = live.httpEnabled
+            view.httpHost = live.httpHost
+            view.httpPort = live.httpPort
+            view.httpsEnabled = live.httpsEnabled
+            view.httpsHost = live.httpsHost
+            view.httpsPort = live.httpsPort
+            view.socksEnabled = live.socksEnabled
+            view.socksHost = live.socksHost
+            view.socksPort = live.socksPort
+        }
+        return view
     }
 
     private func enabledService(from services: [String]) -> String? {

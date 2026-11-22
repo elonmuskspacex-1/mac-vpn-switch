@@ -312,8 +312,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func statusLine(_ snap: AppSnapshot) -> String {
-        if snap.proxy.isEmpty { return "当前 \(snap.activeLabel)" }
-        return "当前 \(snap.activeLabel)  \(snap.proxy)"
+        StatusText.menu(activeLabel: snap.activeLabel, proxy: snap.proxy)
     }
 
     private func tick() {

@@ -238,6 +238,60 @@ public enum ProxyPlan {
     }
 }
 
+public enum StatusText {
+    /// The string the menu, main window, and API all show. Empty proxy means we could not name a live endpoint.
+    public static func menu(activeLabel: String, proxy: String) -> String {
+        if proxy.isEmpty { return "当前 \(activeLabel)" }
+        return "当前 \(activeLabel)  \(proxy)"
+    }
+
+    public static func systemProxy(_ system: SystemView) -> String {
+        let loopback = ["127.0.0.1", "localhost", "::1"]
+        if system.httpEnabled, loopback.contains(system.httpHost), system.httpPort > 0 {
+            return "127.0.0.1:\(system.httpPort)"
+        }
+        if system.httpsEnabled, loopback.contains(system.httpsHost), system.httpsPort > 0 {
+            return "127.0.0.1:\(system.httpsPort)"
+        }
+        if system.socksEnabled, loopback.contains(system.socksHost), system.socksPort > 0 {
+            return "127.0.0.1:\(system.socksPort)"
+        }
+        return ""
+    }
+}
+
+public enum ScutilProxyText {
+    /// `scutil --proxy` is the live system proxy. networksetup on the wrong service must not override it.
+    public static func read(_ text: String) -> SystemView? {
+        guard text.contains("HTTPEnable") || text.contains("HTTPSEnable") || text.contains("SOCKSEnable") else { return nil }
+        func flag(_ key: String) -> Bool {
+            guard let value = raw(key, text) else { return false }
+            return value == "1" || value.lowercased() == "yes"
+        }
+        func number(_ key: String) -> Int { Int(raw(key, text) ?? "") ?? 0 }
+        func host(_ key: String) -> String { raw(key, text) ?? "" }
+        return SystemView(
+            httpEnabled: flag("HTTPEnable"),
+            httpHost: host("HTTPProxy"),
+            httpPort: number("HTTPPort"),
+            httpsEnabled: flag("HTTPSEnable"),
+            httpsHost: host("HTTPSProxy"),
+            httpsPort: number("HTTPSPort"),
+            socksEnabled: flag("SOCKSEnable"),
+            socksHost: host("SOCKSProxy"),
+            socksPort: number("SOCKSPort")
+        )
+    }
+
+    private static func raw(_ key: String, _ text: String) -> String? {
+        for line in text.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2, parts[0] == key { return parts[1] }
+        }
+        return nil
+    }
+}
+
 public enum ProxyDisplay {
     public struct Status: Equatable {
         public var label: String
@@ -270,7 +324,8 @@ public enum ProxyDisplay {
         let socksOnly = system.socksEnabled && !system.httpEnabled
         let actualPort = socksOnly ? system.socksPort : (system.httpEnabled ? system.httpPort : system.socksPort)
         let proto = socksOnly ? "socks" : "http"
-        let matched = ports.filter { $0.value == actualPort && (protocols[$0.key] == proto || protocols[$0.key] == nil) }.map(\.key).sorted()
+        _ = proto
+        let matched = ports.filter { $0.value == actualPort && actualPort > 0 }.map(\.key).sorted()
         let actualID = matched.count == 1 ? matched[0] : ""
         let actualLabel = labels[actualID] ?? (actualID.isEmpty ? "未知" : actualID)
         let proxy = "127.0.0.1:\(actualPort)"

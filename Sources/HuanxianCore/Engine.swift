@@ -782,7 +782,7 @@ public final class Engine {
             node: node
         )
         let message = result.code == 126 ? "禁止切换节点" : (result.code == 0 ? "已切换节点" : "切换节点失败")
-        _ = withLock {
+        withLock {
             if result.code == 0, var picture = controllerPictures[clientID] {
                 picture.listedNodes = picture.listedNodes.map { item in
                     var copy = item
@@ -1339,6 +1339,8 @@ public final class Engine {
 
     private func snapshotUnlocked() -> AppSnapshot {
         let summary = currentSummaryUnlocked()
+        let live = proxyStatusUnlocked(summary: summary)
+        let liveID = clients.first { $0.enabled && $0.label == live.label }?.id ?? ""
         let lines = ClientCatalog.normalize(clients).map { line -> LineStatus in
             let sample = probes[line.id]
             let observation = observations[line.id]
@@ -1354,7 +1356,7 @@ public final class Engine {
                 label: line.label,
                 port: line.proxyPort,
                 apiPort: line.apiPort,
-                active: line.id == summary.id && !summary.id.isEmpty,
+                active: line.id == liveID && !liveID.isEmpty,
                 latencyMs: sample?.latencyMs,
                 reachable: sample?.reachable,
                 probedAt: sample?.at,
@@ -1377,11 +1379,10 @@ public final class Engine {
             )
         }
         let synthetic = ["HEALTHY": summary.healthy ? "1" : "0"]
-        let live = proxyStatusUnlocked(summary: summary)
         return AppSnapshot(
             ok: true,
             title: busy ? "换线·切" : DetectText.title(for: synthetic),
-            active: summary.id,
+            active: live.usedSystem ? liveID : summary.id,
             activeLabel: live.label,
             healthy: summary.healthy,
             proxy: live.proxy,
@@ -1406,11 +1407,12 @@ public final class Engine {
         )
     }
 
-    private func proxyStatusUnlocked(summary: CurrentSummary) -> (label: String, proxy: String, note: String) {
-        guard lastSystem.listeners.count + lastSystem.records.count + lastSystem.processes.count > 0
+    private func proxyStatusUnlocked(summary: CurrentSummary) -> (label: String, proxy: String, note: String, usedSystem: Bool) {
+        let sawSystem = lastSystem.listeners.count + lastSystem.records.count + lastSystem.processes.count > 0
             || lastSystem.httpEnabled || lastSystem.socksEnabled || lastSystem.httpsEnabled
-            || !lastSystem.defaultInterface.isEmpty else {
-            return (summary.label, summary.proxy, "")
+            || !lastSystem.defaultInterface.isEmpty
+        if !sawSystem {
+            return ("未知", "", "未知", false)
         }
         var ports: [String: Int] = [:]
         var labels: [String: String] = [:]
@@ -1430,7 +1432,7 @@ public final class Engine {
             rememberedProxy: summary.proxy
         )
         let proxy = shown.consistent ? shown.proxy : shown.note
-        return (shown.label, proxy, shown.consistent ? "" : shown.note)
+        return (shown.label, proxy, shown.consistent ? "" : shown.note, true)
     }
 
     private func explain(_ decision: PolicyDecision) -> String {
@@ -1453,17 +1455,11 @@ public final class Engine {
     }
 
     public func noteWake() {
-        withLock {
-            forceSiteCheck = true
-            probePausedAnyway = true
-        }
+        withLock { forceSiteCheck = true }
     }
 
     public func noteNetworkChange() {
-        withLock {
-            forceSiteCheck = true
-            probePausedAnyway = true
-        }
+        withLock { forceSiteCheck = true }
     }
 
     public func unpause(clientID: String) {
@@ -1755,7 +1751,7 @@ public final class Engine {
             notes.append(openShadowrocket(row))
         }
         let text = notes.joined(separator: "")
-        _ = withLock {
+        withLock {
             _ = appendLogUnlocked(source: .window, from: "", to: row.clients.joined(separator: ","), reason: "导入订阅 \(row.label)", ok: !text.contains("失败") && !text.contains("读不到"), exitCode: 0, output: "")
         }
         return text
