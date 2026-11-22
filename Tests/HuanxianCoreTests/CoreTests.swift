@@ -314,6 +314,28 @@ private final class PathScripts: ScriptRunning {
     }
 }
 
+final class ChildProcessTests: XCTestCase {
+    func testLargeOutputDoesNotDeadlock() throws {
+        let dir = makeTempDir()
+        let script = dir.appendingPathComponent("big.sh")
+        let body = """
+        #!/bin/sh
+        dd if=/dev/zero bs=1024 count=80 2>/dev/null | tr '\\0' 'x'
+        """
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let started = Date()
+        let output = ChildProcess.run(executable: script.path, arguments: [], timeout: 5)
+        XCTAssertFalse(output.timedOut)
+        XCTAssertEqual(output.code, 0)
+        XCTAssertGreaterThan(output.stdout.count, 64 * 1024)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+        let hung = ChildProcess.run(executable: "/bin/sleep", arguments: ["30"], timeout: 0.4)
+        XCTAssertTrue(hung.timedOut)
+        XCTAssertEqual(hung.code, 124)
+    }
+}
+
 final class RunnerTests: XCTestCase {
     func testForbidSwitchDoesNotExecuteScript() throws {
         let dir = makeTempDir()
@@ -350,7 +372,7 @@ final class RunnerTests: XCTestCase {
         ClientCatalog.save([
             ClientSpec(id: "shadowrocket", label: "小火箭", proxyPort: 1082, proxyProtocol: .socks, apiPort: nil, enabled: true, order: 0, mode: .vpnCtl, scriptPath: script.path),
         ], to: AppPaths(root: dir).clients)
-        let result = CLIMain.run(["detect"], paths: AppPaths(root: dir), env: ["VPN_CTL": script.path])
+        let result = CLIMain.run(["detect"], paths: AppPaths(root: dir), env: ["VPN_CTL": script.path], system: SystemView())
         XCTAssertEqual(result.code, 0, result.body)
         XCTAssertTrue(result.body.contains("当前客户端=shadowrocket"))
         XCTAssertTrue(result.body.contains("状态=通"))

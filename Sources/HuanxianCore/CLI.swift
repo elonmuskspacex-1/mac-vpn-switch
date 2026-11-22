@@ -126,7 +126,8 @@ public enum CLIMain {
         _ args: [String],
         paths: AppPaths? = nil,
         env: [String: String]? = nil,
-        scripts: ScriptRunning? = nil
+        scripts: ScriptRunning? = nil,
+        system: SystemView? = nil
     ) -> CLIResult {
         let env = env ?? ProcessInfo.processInfo.environment
         let paths = paths ?? AppPaths.resolve(env: env)
@@ -136,13 +137,13 @@ public enum CLIMain {
         case .success(.help):
             return CLIResult(code: 0, body: CLIParser.usage + "\n")
         case .success(.detect(let id)):
-            return detect(id: id, paths: paths, env: env, scripts: scripts)
+            return detect(id: id, paths: paths, env: env, scripts: scripts, system: system)
         case .success(let command):
-            return remote(command, paths: paths, env: env)
+            return remote(command, paths: paths, env: env, system: system)
         }
     }
 
-    private static func detect(id: String?, paths: AppPaths, env: [String: String], scripts: ScriptRunning?) -> CLIResult {
+    private static func detect(id: String?, paths: AppPaths, env: [String: String], scripts: ScriptRunning?, system: SystemView?) -> CLIResult {
         let vpn = CtlPath.resolve(env: env, home: NSHomeDirectory())
         let clients = ClientCatalog.loadReadOnly(at: paths.clients, vpnCtlPath: vpn)
         let runner = scripts ?? ProcessScriptRunner(env: env)
@@ -155,7 +156,7 @@ public enum CLIMain {
             clients: rows,
             scripts: runner,
             timeout: timeout,
-            system: localSystem(env)
+            system: localSystem(env, override: system)
         )
         let summary = CurrentLine.resolve(observations: Dictionary(uniqueKeysWithValues: found.map { ($0.id, $0) }), clients: rows)
         var text = ""
@@ -170,11 +171,11 @@ public enum CLIMain {
         return CLIResult(code: failed && found.allSatisfy { !$0.ok } ? 1 : 0, body: text)
     }
 
-    private static func remote(_ command: CLICommand, paths: AppPaths, env: [String: String]) -> CLIResult {
+    private static func remote(_ command: CLICommand, paths: AppPaths, env: [String: String], system: SystemView?) -> CLIResult {
         let config = AppConfig.load(from: paths.config)
         guard config.apiEnabled else {
             if readOnly(command) {
-                return localRead(command, paths: paths, env: env)
+                return localRead(command, paths: paths, env: env, system: system)
             }
             return CLIResult(code: 1, body: jsonError("api_disabled", "换线的外部控制没有打开"))
         }
@@ -244,7 +245,8 @@ public enum CLIMain {
         }
     }
 
-    private static func localSystem(_ env: [String: String]) -> SystemView {
+    private static func localSystem(_ env: [String: String], override: SystemView?) -> SystemView {
+        if let override { return override }
         #if canImport(Darwin)
         return DarwinNativeControl(env: env).readSystem()
         #else
@@ -253,7 +255,7 @@ public enum CLIMain {
         #endif
     }
 
-    private static func localRead(_ command: CLICommand, paths: AppPaths, env: [String: String]) -> CLIResult {
+    private static func localRead(_ command: CLICommand, paths: AppPaths, env: [String: String], system: SystemView?) -> CLIResult {
         let vpn = CtlPath.resolve(env: env, home: NSHomeDirectory())
         let clients = ClientCatalog.loadReadOnly(at: paths.clients, vpnCtlPath: vpn)
         switch command {
@@ -262,7 +264,7 @@ public enum CLIMain {
                 clients: clients,
                 scripts: ProcessScriptRunner(env: env),
                 timeout: AppConfig.load(from: paths.config).scriptTimeoutSeconds,
-                system: localSystem(env)
+                system: localSystem(env, override: system)
             )
             let summary = CurrentLine.resolve(
                 observations: Dictionary(uniqueKeysWithValues: found.map { ($0.id, $0) }),

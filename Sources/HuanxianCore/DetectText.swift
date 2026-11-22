@@ -94,21 +94,10 @@ public struct ProcessCtlRunner: CtlRunning {
         guard FileManager.default.isExecutableFile(atPath: scriptPath) else {
             return CtlResult(code: 127, stdout: "", stderr: "missing \(scriptPath)\n")
         }
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: executable)
-        proc.arguments = [scriptPath] + args
-        let out = Pipe()
-        let err = Pipe()
-        proc.standardOutput = out
-        proc.standardError = err
-        do {
-            try proc.run()
-        } catch {
-            return CtlResult(code: 127, stdout: "", stderr: "\(error)\n")
+        let result = ChildProcess.run(executable: executable, arguments: [scriptPath] + args, timeout: 12)
+        if result.timedOut {
+            return CtlResult(code: 124, stdout: "", stderr: "超时（12 秒），已停止这条线路的脚本\n")
         }
-        proc.waitUntilExit()
-        let stdout = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        let stderr = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        return CtlResult(code: proc.terminationStatus, stdout: stdout, stderr: stderr)
+        return CtlResult(code: result.code, stdout: result.stdoutText, stderr: result.stderrText)
     }
 }

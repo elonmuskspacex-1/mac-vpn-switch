@@ -95,18 +95,8 @@ enum MacLoginItem {
     }
 
     private static func runLaunchctl(_ args: [String]) -> Int32 {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        process.arguments = args
-        process.standardOutput = Pipe()
-        process.standardError = Pipe()
-        do {
-            try process.run()
-        } catch {
-            return 1
-        }
-        process.waitUntilExit()
-        return process.terminationStatus
+        let result = ChildProcess.run(executable: "/bin/launchctl", arguments: args, timeout: 8)
+        return result.timedOut ? 124 : result.code
     }
 }
 

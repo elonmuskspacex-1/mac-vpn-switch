@@ -126,7 +126,7 @@ final class NativeModeTests: XCTestCase {
         [{"id":"clash","label":"mihomo","proxyPort":7890,"protocol":"http","apiPort":9090,"enabled":true,"order":0,"mode":"vpn_ctl","scriptPath":"/tmp/vpn_ctl.sh"}]
         """
         try raw.write(to: paths.clients, atomically: true, encoding: .utf8)
-        let result = CLIMain.run(["detect"], paths: paths, env: [:])
+        let result = CLIMain.run(["detect"], paths: paths, env: [:], system: SystemView())
         XCTAssertFalse(result.body.contains("switch"))
         XCTAssertEqual(try String(contentsOf: paths.clients, encoding: .utf8), raw)
         XCTAssertFalse(FileManager.default.fileExists(atPath: paths.clients.appendingPathExtension("huanxian-backup").path))
@@ -275,15 +275,15 @@ final class NativeModeTests: XCTestCase {
 
     func testReadOnlyCLIDoesNotRequireExternalControl() {
         let dir = makeTempDir()
-        let status = CLIMain.run(["status"], paths: AppPaths(root: dir), env: [:])
+        let status = CLIMain.run(["status"], paths: AppPaths(root: dir), env: [:], system: SystemView())
         XCTAssertEqual(status.code, 0, status.body)
         XCTAssertTrue(status.body.contains("\"switched\":false"))
-        let check = CLIMain.run(["check"], paths: AppPaths(root: dir), env: [:])
+        let check = CLIMain.run(["check"], paths: AppPaths(root: dir), env: [:], system: SystemView())
         XCTAssertEqual(check.code, 0, check.body)
         XCTAssertFalse(check.body.contains("api_disabled"))
-        let secrets = CLIMain.run(["secrets"], paths: AppPaths(root: dir), env: [:])
+        let secrets = CLIMain.run(["secrets"], paths: AppPaths(root: dir), env: [:], system: SystemView())
         XCTAssertFalse(secrets.body.contains("http"))
-        let blocked = CLIMain.run(["auto", "off"], paths: AppPaths(root: dir), env: [:])
+        let blocked = CLIMain.run(["auto", "off"], paths: AppPaths(root: dir), env: [:], system: SystemView())
         XCTAssertTrue(blocked.body.contains("api_disabled"))
     }
 }

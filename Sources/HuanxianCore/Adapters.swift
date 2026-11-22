@@ -301,31 +301,14 @@ public final class ProcessScriptRunner: ScriptRunning {
     }
 
     private func launch(scriptPath: String, args: [String], timeout: TimeInterval) -> CtlResult {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: scriptPath)
-        process.arguments = args
-        let out = Pipe()
-        let err = Pipe()
-        process.standardOutput = out
-        process.standardError = err
-        do {
-            try process.run()
-        } catch {
-            return CtlResult(code: 127, stdout: "", stderr: "\(error)\n")
-        }
         let limit = timeout > 0 ? timeout : 12
-        let deadline = Date().addingTimeInterval(limit)
-        while process.isRunning && Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.02)
-        }
-        if process.isRunning {
-            process.terminate()
-            process.waitUntilExit()
+        let result = ChildProcess.run(executable: scriptPath, arguments: args, timeout: limit)
+        if result.timedOut {
             return CtlResult(code: 124, stdout: "", stderr: "超时（\(Int(limit)) 秒），已停止这条线路的脚本\n")
         }
-        process.waitUntilExit()
-        let stdout = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        let stderr = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        return CtlResult(code: process.terminationStatus, stdout: stdout, stderr: stderr)
+        if result.code == 127 && result.stdout.isEmpty && !result.stderrText.isEmpty {
+            return CtlResult(code: 127, stdout: "", stderr: result.stderrText)
+        }
+        return CtlResult(code: result.code, stdout: result.stdoutText, stderr: result.stderrText)
     }
 }

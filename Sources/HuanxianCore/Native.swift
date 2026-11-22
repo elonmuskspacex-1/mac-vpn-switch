@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 
 public struct PortListener: Equatable {
     public var port: Int
@@ -587,11 +590,8 @@ public final class DarwinNativeControl: NativeControlling {
         let socks = run(["-getsocksfirewallproxy", chosen])
         let lsof = runProgram("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"])
         let tuns = IfconfigText.tuns(from: runProgram("/sbin/ifconfig", ["-a"]))
-        let names = ProcessText.names(from: runProgram("/bin/ps", ["-ax", "-o", "comm="]))
-        let commands = runProgram("/bin/ps", ["-axww", "-o", "command="])
-            .split(whereSeparator: \.isNewline)
-            .map { String($0).trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
+        let commands = DarwinProcesses.commandLines()
+        let names = ProcessText.names(from: commands.joined(separator: "\n"))
         return SystemView(
             httpEnabled: NetworksetupText.enabled(from: web),
             httpHost: NetworksetupText.server(from: web),
@@ -655,15 +655,64 @@ public final class DarwinNativeControl: NativeControlling {
     }
 
     private func runProgram(_ path: String, _ args: [String]) -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: path)
-        process.arguments = args
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-        do { try process.run() } catch { return "" }
-        process.waitUntilExit()
-        return String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let result = ChildProcess.run(executable: path, arguments: args, timeout: 8)
+        return result.stdoutText + result.stderrText
+    }
+}
+
+enum DarwinProcesses {
+    /// Arguments of this user's processes via `sysctl`, not `ps`.
+    static func commandLines() -> [String] {
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
+        var size = 0
+        if call(&name, nil, &size) != 0 || size <= 0 { return [] }
+        let count = size / MemoryLayout<kinfo_proc>.stride
+        var info = [kinfo_proc](repeating: kinfo_proc(), count: max(count, 1))
+        let listed = info.withUnsafeMutableBytes { raw -> Int32 in
+            call(&name, raw.baseAddress, &size)
+        }
+        if listed != 0 { return [] }
+        let used = size / MemoryLayout<kinfo_proc>.stride
+        var lines: [String] = []
+        for proc in info.prefix(used) {
+            let pid = proc.kp_proc.p_pid
+            if pid <= 0 { continue }
+            if let line = arguments(pid: pid), !line.isEmpty { lines.append(line) }
+        }
+        return lines
+    }
+
+    private static func call(_ name: inout [Int32], _ pointer: UnsafeMutableRawPointer?, _ size: inout Int) -> Int32 {
+        name.withUnsafeMutableBufferPointer { buffer in
+            sysctl(buffer.baseAddress, u_int(buffer.count), pointer, &size, nil, 0)
+        }
+    }
+
+    private static func arguments(pid: Int32) -> String? {
+        var name: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        if call(&name, nil, &size) != 0 || size <= 0 { return nil }
+        var bytes = [UInt8](repeating: 0, count: size)
+        let copied = bytes.withUnsafeMutableBytes { raw -> Int32 in
+            call(&name, raw.baseAddress, &size)
+        }
+        if copied != 0 || size < 4 { return nil }
+        bytes.removeLast(bytes.count - size)
+        let argc = Int(UInt32(bytes[0]) | (UInt32(bytes[1]) << 8) | (UInt32(bytes[2]) << 16) | (UInt32(bytes[3]) << 24))
+        guard argc > 0, argc < 128 else { return nil }
+        var index = 4
+        while index < bytes.count && bytes[index] != 0 { index += 1 }
+        while index < bytes.count && bytes[index] == 0 { index += 1 }
+        var args: [String] = []
+        while args.count < argc && index < bytes.count {
+            let start = index
+            while index < bytes.count && bytes[index] != 0 { index += 1 }
+            if index > start, let text = String(bytes: bytes[start..<index], encoding: .utf8), !text.isEmpty {
+                args.append(text)
+            }
+            index += 1
+        }
+        return args.joined(separator: " ")
     }
 }
 #endif
