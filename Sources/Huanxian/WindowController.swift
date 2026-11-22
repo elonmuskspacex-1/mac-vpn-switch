@@ -13,7 +13,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     var onPickLine: () -> Void = {}
     var onAuto: (Bool) -> Void = { _ in }
     var onAutoTun: (Bool) -> Void = { _ in }
+    var onAutoManage: (Bool) -> Void = { _ in }
     var onTun: (String, Bool) -> Void = { _, _ in }
+    var onLife: (String, String) -> Void = { _, _ in }
     var onLaunch: (Bool) -> Void = { _ in }
     var onHotkey: (Bool) -> Void = { _ in }
     var onAPI: (Bool) -> Void = { _ in }
@@ -41,6 +43,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private let lineStack = NSStackView()
     private let autoBox = NSButton(checkboxWithTitle: "自动换线", target: nil, action: nil)
     private let autoTunBox = NSButton(checkboxWithTitle: "自动 TUN", target: nil, action: nil)
+    private let autoManageBox = NSButton(checkboxWithTitle: "自动管理客户端", target: nil, action: nil)
     private let launchBox = NSButton(checkboxWithTitle: "开机自启", target: nil, action: nil)
     private let hotkeyBox = NSButton(checkboxWithTitle: "全局快捷键", target: nil, action: nil)
     private let apiBox = NSButton(checkboxWithTitle: "外部控制", target: nil, action: nil)
@@ -83,6 +86,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         autoBox.action = #selector(autoChanged(_:))
         autoTunBox.target = self
         autoTunBox.action = #selector(autoTunChanged(_:))
+        autoManageBox.target = self
+        autoManageBox.action = #selector(autoManageChanged(_:))
         launchBox.target = self
         launchBox.action = #selector(launchChanged(_:))
         hotkeyBox.target = self
@@ -134,6 +139,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         explainLabel.stringValue = snap.autoExplanation
         autoBox.state = snap.autoSwitch ? .on : .off
         autoTunBox.state = snap.autoTun ? .on : .off
+        autoManageBox.state = snap.autoManage ? .on : .off
         launchBox.state = snap.launchAtLogin ? .on : .off
         hotkeyBox.state = snap.hotkeyEnabled ? .on : .off
         apiBox.state = snap.apiEnabled ? .on : .off
@@ -242,6 +248,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         stack.addArrangedSubview(row(button("测速", #selector(speed)), button("刷新", #selector(refreshNow)), button("刷新分析", #selector(analyzeNow))))
         stack.addArrangedSubview(autoBox)
         stack.addArrangedSubview(autoTunBox)
+        stack.addArrangedSubview(autoManageBox)
         stack.addArrangedSubview(ruleLabel)
         stack.addArrangedSubview(launchBox)
         widen(launchLabel)
@@ -296,6 +303,22 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             } else {
                 state = "未测"
             }
+            let run = NSTextField(labelWithString: line.runState)
+            let start = NSButton(title: "启动", target: self, action: #selector(lifePressed(_:)))
+            start.identifier = NSUserInterfaceItemIdentifier("start:" + line.id)
+            start.bezelStyle = .rounded
+            start.controlSize = .small
+            start.isEnabled = !busy
+            let stop = NSButton(title: "退出", target: self, action: #selector(lifePressed(_:)))
+            stop.identifier = NSUserInterfaceItemIdentifier("quit:" + line.id)
+            stop.bezelStyle = .rounded
+            stop.controlSize = .small
+            stop.isEnabled = !busy
+            let restart = NSButton(title: "重启", target: self, action: #selector(lifePressed(_:)))
+            restart.identifier = NSUserInterfaceItemIdentifier("restart:" + line.id)
+            restart.bezelStyle = .rounded
+            restart.controlSize = .small
+            restart.isEnabled = !busy
             let tunState = NSTextField(labelWithString: line.tunOn ? "TUN 开" : "TUN 关")
             let tunOn = NSButton(title: "开 TUN", target: self, action: #selector(tunOnPressed(_:)))
             tunOn.identifier = NSUserInterfaceItemIdentifier(line.id)
@@ -321,6 +344,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                 NSTextField(labelWithString: port),
                 NSTextField(labelWithString: delay),
                 NSTextField(labelWithString: state),
+                run,
+                start,
+                stop,
+                restart,
                 tunState,
                 tunOn,
                 tunOff,
@@ -522,6 +549,18 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     @objc private func autoTunChanged(_ sender: NSButton) {
         guard !updating else { return }
         onAutoTun(sender.state == .on)
+    }
+
+    @objc private func autoManageChanged(_ sender: NSButton) {
+        guard !updating else { return }
+        onAutoManage(sender.state == .on)
+    }
+
+    @objc private func lifePressed(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue, let split = raw.firstIndex(of: ":") else { return }
+        let action = String(raw[..<split])
+        let id = String(raw[raw.index(after: split)...])
+        onLife(action, id)
     }
 
     @objc private func tunOnPressed(_ sender: NSButton) {

@@ -355,6 +355,10 @@ public enum NetworksetupText {
         }
     }
 
+    public static func valuePublic(_ key: String, _ text: String) -> String {
+        value(key, text)
+    }
+
     private static func value(_ key: String, _ text: String) -> String {
         for line in text.split(whereSeparator: \.isNewline) {
             let raw = String(line)
@@ -878,21 +882,51 @@ public final class DarwinNativeControl: NativeControlling {
             return CtlResult(code: 126, stdout: "", stderr: "forbidden: activate blocked by HUANXIAN_FORBID_SWITCH\n")
         }
         let service = NetworksetupText.services(from: run(["-listallnetworkservices"])).first ?? "Wi-Fi"
+        let backup = readBackup(service)
         var text = ""
-        switch kind {
-        case .http:
-            text += run(["-setwebproxy", service, "127.0.0.1", String(port)])
-            text += run(["-setsecurewebproxy", service, "127.0.0.1", String(port)])
-            text += run(["-setwebproxystate", service, "on"])
-            text += run(["-setsecurewebproxystate", service, "on"])
-        case .socks:
-            text += run(["-setsocksfirewallproxy", service, "127.0.0.1", String(port)])
-            text += run(["-setsocksfirewallproxystate", service, "on"])
+        for command in ProxyPlan.applyCommands(service: service, port: port, kind: kind) {
+            text += run(command)
         }
         if text.lowercased().contains("permission") || text.lowercased().contains("not permitted") {
-            return CtlResult(code: 1, stdout: "", stderr: "设置系统代理需要当前用户权限。系统设置里允许后再试。\n\(text)")
+            for command in ProxyPlan.restoreCommands(service: service, saved: backup) {
+                _ = run(command)
+            }
+            return CtlResult(code: 1, stdout: "", stderr: "设置系统代理需要当前用户权限。已尝试恢复原来的代理。\n\(text)")
+        }
+        let after = readBackup(service)
+        let view = SystemView(
+            httpEnabled: after.httpOn, httpHost: after.httpHost, httpPort: after.httpPort,
+            httpsEnabled: after.httpsOn, httpsHost: after.httpsHost, httpsPort: after.httpsPort,
+            socksEnabled: after.socksOn, socksHost: after.socksHost, socksPort: after.socksPort
+        )
+        if !ProxyPlan.matches(system: view, port: port, kind: kind) {
+            var restored = ""
+            for command in ProxyPlan.restoreCommands(service: service, saved: backup) {
+                restored += run(command)
+            }
+            return CtlResult(code: 1, stdout: "", stderr: "系统代理读回和要设置的不一致，已尝试恢复原来的代理。\n\(text)\n\(restored)")
         }
         return CtlResult(code: 0, stdout: "proxy 127.0.0.1:\(port)\n", stderr: text)
+    }
+
+    private func readBackup(_ service: String) -> ProxyBackup {
+        let web = run(["-getwebproxy", service])
+        let secure = run(["-getsecurewebproxy", service])
+        let socks = run(["-getsocksfirewallproxy", service])
+        let pac = run(["-getautoproxyurl", service])
+        return ProxyBackup(
+            httpOn: NetworksetupText.enabled(from: web),
+            httpHost: NetworksetupText.server(from: web),
+            httpPort: NetworksetupText.port(from: web),
+            httpsOn: NetworksetupText.enabled(from: secure),
+            httpsHost: NetworksetupText.server(from: secure),
+            httpsPort: NetworksetupText.port(from: secure),
+            socksOn: NetworksetupText.enabled(from: socks),
+            socksHost: NetworksetupText.server(from: socks),
+            socksPort: NetworksetupText.port(from: socks),
+            pacOn: NetworksetupText.enabled(from: pac),
+            pacURL: NetworksetupText.valuePublic("url", pac)
+        )
     }
 
     public func openApplication(_ name: String) -> CtlResult {

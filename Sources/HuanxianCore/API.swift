@@ -24,6 +24,7 @@ public struct LineStatus: Codable, Equatable {
     public var pauseReason: String
     public var tunOn: Bool
     public var tunDetail: String
+    public var runState: String
 
     public init(
         id: String,
@@ -48,7 +49,8 @@ public struct LineStatus: Codable, Equatable {
         paused: Bool = false,
         pauseReason: String = "",
         tunOn: Bool = false,
-        tunDetail: String = ""
+        tunDetail: String = "",
+        runState: String = ""
     ) {
         self.id = id
         self.label = label
@@ -73,6 +75,7 @@ public struct LineStatus: Codable, Equatable {
         self.pauseReason = pauseReason
         self.tunOn = tunOn
         self.tunDetail = tunDetail
+        self.runState = runState
     }
 }
 
@@ -86,6 +89,7 @@ public struct AppSnapshot: Codable, Equatable {
     public var busy: Bool
     public var autoSwitch: Bool
     public var autoTun: Bool
+    public var autoManage: Bool
     public var apiEnabled: Bool
     public var apiPort: Int
     public var apiMessage: String

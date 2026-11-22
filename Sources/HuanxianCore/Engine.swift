@@ -17,6 +17,8 @@ public final class Engine {
     private let clashPictures: ClashPicturing?
     private let portClassifier: PortClassifying?
     private let tunActor: TunActing?
+    private let appControl: AppControlling?
+    private let linger: (TimeInterval) -> Void
     private let lock = NSLock()
     private let op = NSLock()
 
@@ -59,6 +61,8 @@ public final class Engine {
     private var lastTunOwner: TunOwner?
     private var tunNotes: [String: String] = [:]
     private var watchDown: [String: Bool] = [:]
+    private var lastSystem = SystemView()
+    private var lifeCancel = false
 
     public init(
         scripts: ScriptRunning,
@@ -77,7 +81,9 @@ public final class Engine {
         links: LinkOpening? = nil,
         clashPictures: ClashPicturing? = nil,
         portClassifier: PortClassifying? = nil,
-        tunActor: TunActing? = nil
+        tunActor: TunActing? = nil,
+        appControl: AppControlling? = nil,
+        linger: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
     ) {
         self.scripts = scripts
         self.prober = prober
@@ -95,6 +101,8 @@ public final class Engine {
         self.clashPictures = clashPictures
         self.portClassifier = portClassifier
         self.tunActor = tunActor
+        self.appControl = appControl
+        self.linger = linger
         FileStore.ensureDirectory(paths.root)
         let scriptPath = vpnCtlPath ?? CtlPath.resolve(env: self.env, home: NSHomeDirectory())
         self.clients = ClientCatalog.loadOrCreate(at: paths.clients, vpnCtlPath: scriptPath)
@@ -204,6 +212,167 @@ public final class Engine {
             return applyAutoTun()
         }
         return "自动 TUN 已关闭，切换线路时不改 TUN"
+    }
+
+    @discardableResult
+    public func setAutoManage(_ enabled: Bool) -> String {
+        withLock {
+            config.autoManageClients = enabled
+            saveConfigUnlocked()
+        }
+        return enabled ? "自动管理客户端已打开。切换时会退出其它已配置的客户端。" : "自动管理客户端已关闭。切换不会退出任何客户端。"
+    }
+
+    public func cancelClientWork() {
+        lifeCancel = true
+    }
+
+    public func startClient(_ id: String) -> String {
+        if env["HUANXIAN_FORBID_SWITCH"] == "1" { return "禁止切换" }
+        guard op.try() else { return "正在处理，请稍后再试" }
+        defer { op.unlock() }
+        lifeCancel = false
+        withLock { busy = true }
+        defer { withLock { busy = false } }
+        return launchHolding(id)
+    }
+
+    public func quitClient(_ id: String) -> String {
+        if env["HUANXIAN_FORBID_SWITCH"] == "1" { return "禁止切换" }
+        guard op.try() else { return "正在处理，请稍后再试" }
+        defer { op.unlock() }
+        lifeCancel = false
+        withLock { busy = true }
+        defer { withLock { busy = false } }
+        return quitHolding(id)
+    }
+
+    public func restartClient(_ id: String) -> String {
+        if env["HUANXIAN_FORBID_SWITCH"] == "1" { return "禁止切换" }
+        guard op.try() else { return "正在处理，请稍后再试" }
+        defer { op.unlock() }
+        lifeCancel = false
+        withLock { busy = true }
+        defer { withLock { busy = false } }
+        let stopped = quitHolding(id)
+        if stopped.contains("超时") || stopped.contains("仍在") || stopped.contains("没有强行") || stopped.contains("禁止切换") {
+            return stopped + "。没有再次启动。"
+        }
+        if lifeCancel { return "已取消。没有再次启动。" }
+        return launchHolding(id)
+    }
+
+    private func launchHolding(_ id: String) -> String {
+        if env["HUANXIAN_FORBID_SWITCH"] == "1" { return "禁止切换" }
+        if let refusal = ClientManage.launchRefusal(id) { return refusal }
+        guard let appControl else { return "当前环境不能启动客户端" }
+        var last = ""
+        for _ in 0..<2 {
+            if lifeCancel { return "已取消" }
+            let result = appControl.launch(clientID: id)
+            if result.code == 126 { return "禁止切换" }
+            if result.code != 0 {
+                last = "启动失败：\(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))"
+                continue
+            }
+            if waitUntil(id, running: true, timeout: 6) { return "已启动\(label(id))" }
+            last = "已发出启动，进程尚未起来"
+        }
+        return last + "。已停止重试。"
+    }
+
+    private func quitHolding(_ id: String) -> String {
+        if env["HUANXIAN_FORBID_SWITCH"] == "1" { return "禁止切换" }
+        let system = native.readSystem()
+        if let refusal = ClientManage.quitRefusal(clientID: id, system: system) { return refusal }
+        guard let appControl else { return "当前环境不能退出客户端" }
+        let result = appControl.requestQuit(clientID: id, pids: ClientManage.pids(clientID: id, system: system))
+        if result.code == 126 { return "禁止切换" }
+        if lifeCancel { return "已取消" }
+        if !waitUntil(id, running: false, timeout: 6) {
+            return "退出超时，进程仍在，没有强行结束。"
+        }
+        let presence = ClientManage.presence(clientID: id, system: native.readSystem())
+        if presence.tunnelLeft {
+            return "主进程已退出，隧道仍在，没有强行结束，已停止后续操作。"
+        }
+        return "已退出\(label(id))"
+    }
+
+    private func waitUntil(_ id: String, running: Bool, timeout: TimeInterval) -> Bool {
+        let start = clock()
+        while clock().timeIntervalSince(start) < timeout {
+            if lifeCancel { return false }
+            let presence = ClientManage.presence(clientID: id, system: native.readSystem())
+            if presence.appRunning == running { return true }
+            linger(0.2)
+        }
+        let presence = ClientManage.presence(clientID: id, system: native.readSystem())
+        return presence.appRunning == running
+    }
+
+    /// Runs inside the one switch operation. Does nothing while auto-manage is off.
+    /// A stuck tunnel stops the switch before the proxy changes. Others are quit only after the new proxy is in place.
+    private func manageAroundProxy(spec: ClientSpec, apply: () -> CtlResult) -> (CtlResult, String) {
+        guard withLock({ config.autoManageClients }) else { return (apply(), "") }
+        if env["HUANXIAN_FORBID_SWITCH"] == "1" {
+            return (CtlResult(code: 126, stdout: "", stderr: "forbidden: activate blocked by HUANXIAN_FORBID_SWITCH\n"), "")
+        }
+        if let stuck = releaseStuckTunnels(except: spec.id) {
+            return (CtlResult(code: 1, stdout: "", stderr: stuck + "\n"), stuck)
+        }
+        if let failure = ensureTarget(spec) {
+            return (CtlResult(code: 1, stdout: "", stderr: failure + "\n"), failure)
+        }
+        let switched = apply()
+        if switched.code != 0 { return (switched, "") }
+        let leftover = retireOthers(keeping: spec.id)
+        return (switched, leftover)
+    }
+
+    private func releaseStuckTunnels(except target: String) -> String? {
+        let ids = withLock { clients.map(\.id) }.filter { $0 != target && ClientManage.supported($0) }
+        for id in ids {
+            let presence = ClientManage.presence(clientID: id, system: native.readSystem())
+            if presence.tunnelLeft && !presence.appRunning {
+                _ = quitHolding(id)
+                let again = ClientManage.presence(clientID: id, system: native.readSystem())
+                if again.tunnelLeft || again.appRunning {
+                    return "旧隧道无法释放（\(label(id))）。已停止切换，系统代理未改。"
+                }
+            }
+        }
+        return nil
+    }
+
+    private func ensureTarget(_ spec: ClientSpec) -> String? {
+        let presence = ClientManage.presence(clientID: spec.id, system: native.readSystem())
+        if presence.appRunning { return nil }
+        if ClientManage.launchRefusal(spec.id) != nil { return nil }
+        let started = launchHolding(spec.id)
+        if started.contains("禁止切换") || started.contains("失败") || started.contains("尚未") || started.contains("停止重试") {
+            return "启动\(label(spec.id))没有完成：\(started) 系统代理未改。"
+        }
+        return nil
+    }
+
+    private func retireOthers(keeping target: String) -> String {
+        let system = native.readSystem()
+        let others = ClientManage.othersRunning(selected: target, configured: withLock { clients.map(\.id) }, system: system)
+        var notes: [String] = []
+        for id in others {
+            if lifeCancel {
+                notes.append("已取消，没有继续退出其余客户端")
+                break
+            }
+            let text = quitHolding(id)
+            if text.contains("仍在") || text.contains("隧道") || text.contains("超时") {
+                notes.append("\(label(id))：\(text)已停止后续操作。")
+                break
+            }
+        }
+        if notes.isEmpty { return "" }
+        return "未独占：" + notes.joined()
     }
 
     public func setTunWatchHosts(_ hosts: [String]) {
@@ -531,7 +700,10 @@ public final class Engine {
         let rows = withLock { clients }
         let timeout = withLock { config.scriptTimeoutSeconds }
         let system = native.readSystem()
-        withLock { lastTunOwner = TunSighting.owner(system: system) }
+        withLock {
+            lastSystem = system
+            lastTunOwner = TunSighting.owner(system: system)
+        }
         let configs = readableConfigs(system)
         let records = system.records.isEmpty
             ? system.commandLines.map { ProcessRecord(pid: 0, name: "", command: $0) }
@@ -897,21 +1069,25 @@ public final class Engine {
                 }
             }
             let family = spec.id == "jilianyun" || spec.id == "swiftgate" || spec.id == "clashverge" || (spec.id == "clash" && endpoint != nil)
-            if family {
-                let listening = port > 0 && native.readSystem().listener(port: port) != nil
-                if !listening {
-                    let bundle = endpoint?.bundleID ?? MihomoFamily.bundleID(for: spec.id)
-                    if !bundle.isEmpty { _ = native.openBundle(bundle) }
-                    switched = CtlResult(code: 1, stdout: "", stderr: "客户端未连接\n")
-                } else {
-                    switched = native.setProxy(port: port, kind: spec.proxyProtocol)
+            let apply = { () -> CtlResult in
+                if family {
+                    let listening = port > 0 && self.native.readSystem().listener(port: port) != nil
+                    if !listening {
+                        let bundle = endpoint?.bundleID ?? MihomoFamily.bundleID(for: spec.id)
+                        if !bundle.isEmpty { _ = self.native.openBundle(bundle) }
+                        return CtlResult(code: 1, stdout: "", stderr: "客户端未连接\n")
+                    }
+                    return self.native.setProxy(port: port, kind: spec.proxyProtocol)
                 }
-            } else if spec.id == "shadowrocket", system.listener(port: spec.proxyPort) == nil {
-                _ = native.openApplication("Shadowrocket")
-                switched = native.setProxy(port: spec.proxyPort, kind: spec.proxyProtocol)
-            } else {
-                switched = native.setProxy(port: spec.proxyPort, kind: spec.proxyProtocol)
+                if spec.id == "shadowrocket", system.listener(port: spec.proxyPort) == nil {
+                    _ = self.native.openApplication("Shadowrocket")
+                    return self.native.setProxy(port: spec.proxyPort, kind: spec.proxyProtocol)
+                }
+                return self.native.setProxy(port: spec.proxyPort, kind: spec.proxyProtocol)
             }
+            let managed = manageAroundProxy(spec: spec, apply: apply)
+            switched = managed.0
+            if !managed.1.isEmpty { why += "。" + managed.1 }
         }
         let output = DetectMerge.combined(switched)
         if switched.code == 0 {
@@ -959,7 +1135,7 @@ public final class Engine {
             let named = label(client)
             let message: String
             if switched.code == 0 {
-                message = "已切换到\(named)"
+                message = why.contains("未独占") ? "已切换到\(named)。\(why)" : "已切换到\(named)"
                 lastOutput = output
             } else {
                 let detail = output.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1199,20 +1375,23 @@ public final class Engine {
                 paused: pauses[line.id]?.paused ?? false,
                 pauseReason: pauses[line.id]?.banner ?? "",
                 tunOn: lastTunOwner?.clientID == line.id,
-                tunDetail: tunNotes[line.id] ?? (lastTunOwner?.clientID == line.id ? (lastTunOwner?.detail ?? "") : "")
+                tunDetail: tunNotes[line.id] ?? (lastTunOwner?.clientID == line.id ? (lastTunOwner?.detail ?? "") : ""),
+                runState: ClientManage.presence(clientID: line.id, system: lastSystem).text
             )
         }
         let synthetic = ["HEALTHY": summary.healthy ? "1" : "0"]
+        let live = proxyStatusUnlocked(summary: summary)
         return AppSnapshot(
             ok: true,
             title: busy ? "换线·切" : DetectText.title(for: synthetic),
             active: summary.id,
-            activeLabel: summary.label,
+            activeLabel: live.label,
             healthy: summary.healthy,
-            proxy: summary.proxy,
+            proxy: live.proxy,
             busy: busy,
             autoSwitch: config.autoSwitchEnabled,
             autoTun: config.autoTunEnabled,
+            autoManage: config.autoManageClients,
             apiEnabled: config.apiEnabled,
             apiPort: config.apiPort,
             apiMessage: apiMessage,
@@ -1226,8 +1405,35 @@ public final class Engine {
             lines: lines,
             lastOutput: lastOutput,
             autoExplanation: explain(decisionUnlocked()),
-            detail: summary.conflict ? summary.detail : ""
+            detail: live.note.isEmpty ? (summary.conflict ? summary.detail : "") : live.note
         )
+    }
+
+    private func proxyStatusUnlocked(summary: CurrentSummary) -> (label: String, proxy: String, note: String) {
+        guard lastSystem.listeners.count + lastSystem.records.count + lastSystem.processes.count > 0
+            || lastSystem.httpEnabled || lastSystem.socksEnabled || lastSystem.httpsEnabled
+            || !lastSystem.defaultInterface.isEmpty else {
+            return (summary.label, summary.proxy, "")
+        }
+        var ports: [String: Int] = [:]
+        var labels: [String: String] = [:]
+        var protocols: [String: String] = [:]
+        for client in clients where client.enabled {
+            let discovered = endpoints.first { $0.clientID == client.id }?.mixedPort ?? 0
+            ports[client.id] = discovered > 0 ? discovered : client.proxyPort
+            labels[client.id] = client.label
+            protocols[client.id] = client.proxyProtocol.rawValue
+        }
+        let shown = ProxyDisplay.status(
+            system: lastSystem,
+            ports: ports,
+            labels: labels,
+            protocols: protocols,
+            rememberedID: summary.id,
+            rememberedProxy: summary.proxy
+        )
+        let proxy = shown.consistent ? shown.proxy : shown.note
+        return (shown.label, proxy, shown.consistent ? "" : shown.note)
     }
 
     private func explain(_ decision: PolicyDecision) -> String {

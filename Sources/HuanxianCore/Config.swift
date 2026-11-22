@@ -56,6 +56,7 @@ public struct AppConfig: Codable, Equatable {
     public var scriptTimeoutSeconds: Double
     public var autoTunEnabled: Bool
     public var tunWatchHosts: [String]
+    public var autoManageClients: Bool
 
     public static let `default` = AppConfig(
         autoSwitchEnabled: true,
@@ -77,7 +78,8 @@ public struct AppConfig: Codable, Equatable {
         probePath: "/generate_204",
         scriptTimeoutSeconds: 12,
         autoTunEnabled: false,
-        tunWatchHosts: []
+        tunWatchHosts: [],
+        autoManageClients: false
     )
 
     public static func load(from url: URL) -> AppConfig {
@@ -105,6 +107,7 @@ public struct AppConfig: Codable, Equatable {
         if let value = partial.scriptTimeoutSeconds { config.scriptTimeoutSeconds = value }
         if let value = partial.autoTunEnabled { config.autoTunEnabled = value }
         if let value = partial.tunWatchHosts { config.tunWatchHosts = value }
+        if let value = partial.autoManageClients { config.autoManageClients = value }
         config.clamp()
         return config
     }
@@ -152,6 +155,7 @@ private struct Partial: Codable {
     var scriptTimeoutSeconds: Double?
     var autoTunEnabled: Bool?
     var tunWatchHosts: [String]?
+    var autoManageClients: Bool?
 }
 
 struct RuntimeState: Codable, Equatable {

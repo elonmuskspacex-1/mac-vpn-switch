@@ -69,6 +69,7 @@ final class ParseTests: XCTestCase {
         XCTAssertTrue(AppConfig.default.autoSwitchEnabled)
         XCTAssertFalse(AppConfig.default.apiEnabled)
         XCTAssertFalse(AppConfig.default.autoTunEnabled)
+        XCTAssertFalse(AppConfig.default.autoManageClients)
         XCTAssertFalse(AppConfig.default.externalAIEnabled)
         XCTAssertFalse(AppConfig.default.launchAtLogin)
         XCTAssertEqual(AppConfig.default.apiPort, 12721)

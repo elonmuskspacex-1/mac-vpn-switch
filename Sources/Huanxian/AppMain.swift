@@ -57,7 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             links: WorkspaceLinkOpener(),
             clashPictures: clash,
             portClassifier: LoopbackPortClassifier(),
-            tunActor: AppTunActor(clash: clash)
+            tunActor: AppTunActor(clash: clash),
+            appControl: DarwinAppControl()
         )
         windowController = MainWindowController()
         super.init()
@@ -128,6 +129,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         windowController.onAutoTun = { [weak self] on in
             guard let self else { return }
             _ = self.engine.setAutoTun(on)
+            self.render()
+        }
+        windowController.onAutoManage = { [weak self] on in
+            guard let self else { return }
+            self.windowController.clientNote = self.engine.setAutoManage(on)
+            self.render()
+        }
+        windowController.onLife = { [weak self] action, id in
+            guard let self else { return }
+            let message: String
+            switch action {
+            case "start": message = self.engine.startClient(id)
+            case "quit": message = self.engine.quitClient(id)
+            default: message = self.engine.restartClient(id)
+            }
+            self.windowController.clientNote = message
             self.render()
         }
         windowController.onTun = { [weak self] id, enabled in
