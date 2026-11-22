@@ -32,11 +32,11 @@ final class ParseTests: XCTestCase {
 
     func testSwitchWhitelistAndPorts() {
         let defaults = ClientCatalog.defaults(vpnCtlPath: "/tmp/vpn_ctl.sh")
-        XCTAssertEqual(defaults.map(\.id), ["shadowrocket", "clash", "jilianyun"])
-        XCTAssertEqual(defaults.map(\.proxyPort), [1082, 7890, 7892])
+        XCTAssertEqual(defaults.map(\.id), ["shadowrocket", "clash", "jilianyun", "swiftgate"])
+        XCTAssertEqual(defaults.map(\.proxyPort), [1082, 7890, 7892, 0])
         XCTAssertEqual(defaults.first { $0.id == "clash" }?.apiPort, 9090)
-        XCTAssertEqual(defaults.map(\.mode), [.native, .native, .native])
-        XCTAssertEqual(defaults.map(\.scriptPath), ["", "", ""])
+        XCTAssertEqual(defaults.map(\.mode), [.native, .native, .native, .native])
+        XCTAssertEqual(defaults.map(\.scriptPath), ["", "", "", ""])
         XCTAssertNil(AdapterPlan.arguments(for: .activate, client: defaults[1]))
         XCTAssertNil(AdapterPlan.arguments(for: .detect, client: defaults[0]))
         let legacy = ClientSpec(
@@ -53,7 +53,14 @@ final class ParseTests: XCTestCase {
         XCTAssertTrue(ClientID.isSafe("Clash"))
         XCTAssertFalse(defaults.contains { $0.id == "Clash" })
         XCTAssertEqual(ClientCatalog.nextEnabled(after: "shadowrocket", in: defaults)?.id, "clash")
-        XCTAssertEqual(ClientCatalog.nextEnabled(after: "jilianyun", in: defaults)?.id, "shadowrocket")
+        XCTAssertEqual(ClientCatalog.nextEnabled(after: "jilianyun", in: defaults)?.id, "swiftgate")
+        XCTAssertEqual(LineEditor.mode(stored: "native"), .native)
+        XCTAssertEqual(AdapterMode.fromEditorIndex(AdapterMode.native.editorIndex), .native)
+        XCTAssertEqual(AdapterMode.fromEditorIndex(1), .vpnCtl)
+        XCTAssertEqual(LineEditor.portCaption(port: 7890, apiPort: 9090, mode: "native"), "127.0.0.1:7890（API 9090）")
+        XCTAssertTrue(LineEditor.portCaption(port: 7890, apiPort: 9090, mode: "vpn_ctl").contains("不调用"))
+        XCTAssertTrue(AutoRule.summary.contains("原生模式"))
+        XCTAssertFalse(AutoRule.summary.contains("切换仍只调用该线路的脚本"))
         XCTAssertTrue(CtlPath.resolve(env: [:], home: "/Users/apple").hasSuffix("vpn_ctl.sh"))
         XCTAssertEqual(CtlPath.resolve(env: ["VPN_CTL": "/tmp/fake.sh"], home: "/Users/apple"), "/tmp/fake.sh")
     }
@@ -238,8 +245,8 @@ final class ClientCatalogTests: XCTestCase {
         let dir = makeTempDir()
         let url = dir.appendingPathComponent("clients.json")
         let first = ClientCatalog.loadOrCreate(at: url, vpnCtlPath: "/tmp/vpn_ctl.sh")
-        XCTAssertEqual(first.map(\.id), ["shadowrocket", "clash", "jilianyun"])
-        XCTAssertEqual(first.map(\.mode), [.native, .native, .native])
+        XCTAssertEqual(first.map(\.id), ["shadowrocket", "clash", "jilianyun", "swiftgate"])
+        XCTAssertEqual(first.map(\.mode), [.native, .native, .native, .native])
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("adapters").path))
         var edited = first

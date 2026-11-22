@@ -157,7 +157,103 @@ public final class ClashAPIController {
     }
 }
 
-extension ClashAPIController: ClashPicturing {}
+extension ClashAPIController: ClashPicturing {
+    public func pictureUnix(path: String, secret: String?) -> ClashPicture {
+        let loaded = UnixControl.get(socketPath: path, path: "/proxies", secret: secret)
+        if loaded.status == 401 || loaded.status == 403 { return .needsSecret }
+        guard (200...299).contains(loaded.status), !loaded.body.isEmpty else { return .unavailable }
+        let providers = UnixControl.get(socketPath: path, path: "/providers/proxies", secret: secret)
+        return ClashJSON.picture(proxiesJSON: loaded.body, providersJSON: providers.body, delayStatus: 0)
+    }
+
+    public func selectNode(port: Int, unixPath: String, secret: String?, group: String, node: String) -> CtlResult {
+        if forbidSwitch {
+            return CtlResult(code: 126, stdout: "", stderr: "forbidden: activate blocked by HUANXIAN_FORBID_SWITCH\n")
+        }
+        if port > 0 {
+            return select(port: port, secret: secret, group: group, node: node)
+        }
+        if unixPath.isEmpty {
+            return CtlResult(code: 1, stdout: "", stderr: "没有控制器\n")
+        }
+        let payload = (try? JSONSerialization.data(withJSONObject: ["name": node])) ?? Data()
+        let saved = UnixControl.put(socketPath: unixPath, path: "/proxies/\(group)", secret: secret, body: payload)
+        if (200...299).contains(saved.status) {
+            return CtlResult(code: 0, stdout: "selected \(node)\n", stderr: "")
+        }
+        return CtlResult(code: 1, stdout: "", stderr: "切换节点失败\n")
+    }
+}
+
+enum UnixControl {
+    static func get(socketPath: String, path: String, secret: String?) -> (status: Int, body: String) {
+        exchange(socketPath: socketPath, method: "GET", path: path, secret: secret, body: Data())
+    }
+
+    static func put(socketPath: String, path: String, secret: String?, body: Data) -> (status: Int, body: String) {
+        exchange(socketPath: socketPath, method: "PUT", path: path, secret: secret, body: body)
+    }
+
+    private static func exchange(socketPath: String, method: String, path: String, secret: String?, body: Data) -> (status: Int, body: String) {
+        #if canImport(Darwin)
+        return DarwinUnixHTTP.exchange(socketPath: socketPath, method: method, path: path, secret: secret, body: body)
+        #else
+        _ = (socketPath, method, path, secret, body)
+        return (0, "")
+        #endif
+    }
+}
+
+#if canImport(Darwin)
+private enum DarwinUnixHTTP {
+    static func exchange(socketPath: String, method: String, path: String, secret: String?, body: Data) -> (status: Int, body: String) {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        if fd < 0 { return (0, "") }
+        defer { close(fd) }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let copied = socketPath.withCString { source -> Bool in
+            withUnsafeMutablePointer(to: &address.sun_path) { tuple in
+                tuple.withMemoryRebound(to: CChar.self, capacity: 104) { destination in
+                    strncpy(destination, source, 103)
+                    destination[103] = 0
+                    return true
+                }
+            }
+        }
+        if !copied { return (0, "") }
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { raw in
+                connect(fd, raw, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        if connected != 0 { return (0, "") }
+        var header = "\(method) \(path) HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: \(body.count)\r\n"
+        if let secret, !secret.isEmpty {
+            header += "Authorization: Bearer \(secret)\r\n"
+        }
+        header += "\r\n"
+        var packet = Data(header.utf8)
+        packet.append(body)
+        let sent = packet.withUnsafeBytes { raw -> Int in
+            guard let base = raw.baseAddress else { return -1 }
+            return send(fd, base, raw.count, 0)
+        }
+        if sent < 0 { return (0, "") }
+        var buffer = [UInt8](repeating: 0, count: 8192)
+        var collected = Data()
+        while collected.count < 1_000_000 {
+            let count = recv(fd, &buffer, buffer.count, 0)
+            if count <= 0 { break }
+            collected.append(buffer, count: count)
+        }
+        let text = String(data: collected, encoding: .utf8) ?? ""
+        let status = Int(text.split(separator: " ").dropFirst().first ?? "") ?? 0
+        let bodyText = text.components(separatedBy: "\r\n\r\n").dropFirst().joined(separator: "\r\n\r\n")
+        return (status, bodyText)
+    }
+}
+#endif
 
 private final class ResultBox {
     var data: Data?

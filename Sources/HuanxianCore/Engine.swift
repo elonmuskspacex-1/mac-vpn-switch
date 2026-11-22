@@ -51,6 +51,8 @@ public final class Engine {
     private var pauses: [String: LinePause] = [:]
     private var probePausedAnyway = false
     private var lastClashPictureValue: ClashPicture?
+    private var endpoints: [MihomoEndpoint] = []
+    private var controllerPictures: [String: ClashPicture] = [:]
 
     public init(
         scripts: ScriptRunning,
@@ -356,13 +358,28 @@ public final class Engine {
         let rows = withLock { clients }
         let timeout = withLock { config.scriptTimeoutSeconds }
         let system = native.readSystem()
-        let picture = clashPicture(for: rows, system: system)
+        let discovered = MihomoFamily.discover(
+            records: system.records,
+            tcp: system.listeners,
+            unix: system.unixSockets,
+            configs: readableConfigs(system)
+        )
+        withLock { endpoints = discovered }
+        let picture = clashPicture(for: rows, system: system, endpoints: discovered)
+        var pictures: [String: ClashPicture] = [:]
+        if let picture { pictures["clash"] = picture }
+        for endpoint in discovered where endpoint.clientID != "clash" {
+            if let shot = controllerPicture(endpoint) { pictures[endpoint.clientID] = shot }
+        }
+        withLock { controllerPictures = pictures }
         let found = CatalogDetector.detect(
             clients: rows,
             scripts: scripts,
             timeout: timeout,
             system: system,
-            clash: picture
+            clash: picture,
+            endpoints: discovered,
+            pictures: pictures
         )
         return withLock { applyObservations(found) }
     }
@@ -371,8 +388,76 @@ public final class Engine {
         withLock { lastClashPictureValue }
     }
 
-    private func clashPicture(for rows: [ClientSpec], system: SystemView) -> ClashPicture? {
-        guard let clash = rows.first(where: { $0.id == "clash" && $0.enabled }), let port = clash.apiPort else { return nil }
+    public func controllerViews() -> [(clientID: String, note: String, nodes: [ClashNode])] {
+        withLock {
+            controllerPictures.map { id, picture in
+                (id, NativeLogic.clashDetail(portOpen: true, picture: picture), picture.listedNodes)
+            }
+        }
+    }
+
+    public func selectMihomoNode(clientID: String, group: String, node: String) -> String {
+        let endpoint = withLock { endpoints.first { $0.clientID == clientID } }
+        guard let endpoint, endpoint.controllerPort > 0 || !endpoint.controllerSocket.isEmpty else {
+            return "没有控制器，按整个客户端检测"
+        }
+        guard let clashPictures else { return "当前环境不能切换节点" }
+        let result = clashPictures.selectNode(
+            port: endpoint.controllerPort,
+            unixPath: endpoint.controllerSocket,
+            secret: endpoint.secret.isEmpty ? nil : endpoint.secret,
+            group: group,
+            node: node
+        )
+        let message = result.code == 126 ? "禁止切换节点" : (result.code == 0 ? "已切换节点" : "切换节点失败")
+        _ = withLock {
+            appendLogUnlocked(source: .window, from: "", to: clientID, reason: "切换节点 \(node)", ok: result.code == 0, exitCode: Int(result.code), output: "")
+        }
+        return message
+    }
+
+    private func controllerPicture(_ endpoint: MihomoEndpoint) -> ClashPicture? {
+        guard let clashPictures else { return nil }
+        let secret = endpoint.secret.isEmpty ? nil : endpoint.secret
+        if endpoint.controllerPort > 0 {
+            return clashPictures.picture(port: endpoint.controllerPort, secret: secret)
+        }
+        if !endpoint.controllerSocket.isEmpty {
+            return clashPictures.pictureUnix(path: endpoint.controllerSocket, secret: secret)
+        }
+        return nil
+    }
+
+    private func readableConfigs(_ system: SystemView) -> [String: String] {
+        var configs: [String: String] = [:]
+        let sources = system.records.isEmpty
+            ? system.commandLines.map { ProcessRecord(pid: 0, name: "", command: $0) }
+            : system.records
+        for record in sources {
+            let launch = MihomoFamily.parseLaunch(record.command)
+            var paths: [String] = []
+            if !launch.file.isEmpty { paths.append(launch.file) }
+            if !launch.dir.isEmpty {
+                paths.append(launch.dir + "/config.yaml")
+                paths.append(launch.dir + "/config.yml")
+            }
+            for path in paths {
+                guard let text = try? String(contentsOfFile: path, encoding: .utf8), text.count < 2_000_000 else { continue }
+                configs[path] = text
+                break
+            }
+        }
+        return configs
+    }
+
+    private func clashPicture(for rows: [ClientSpec], system: SystemView, endpoints: [MihomoEndpoint]) -> ClashPicture? {
+        guard rows.contains(where: { $0.id == "clash" && $0.enabled }) else { return nil }
+        if let endpoint = endpoints.first(where: { $0.clientID == "clash" }) {
+            let picture = controllerPicture(endpoint)
+            if let picture { withLock { lastClashPictureValue = picture } }
+            return picture
+        }
+        guard let clash = rows.first(where: { $0.id == "clash" }), let port = clash.apiPort else { return nil }
         let picture: ClashPicture?
         if system.listener(port: port) == nil {
             picture = system.listener(port: clash.proxyPort) != nil ? .unavailable : nil
@@ -513,8 +598,18 @@ public final class Engine {
             switched = scripts.run(scriptPath: spec.scriptPath, args: args, timeout: timeout)
         } else {
             let system = native.readSystem()
-            if spec.id == "jilianyun", system.listener(port: spec.proxyPort) == nil {
-                switched = CtlResult(code: 1, stdout: "", stderr: "客户端未连接\n")
+            let endpoint = withLock { endpoints.first { $0.clientID == spec.id } }
+            let port = (endpoint?.mixedPort ?? 0) > 0 ? endpoint!.mixedPort : spec.proxyPort
+            let family = spec.id == "jilianyun" || spec.id == "swiftgate" || spec.id == "clashverge" || (spec.id == "clash" && endpoint != nil)
+            if family {
+                let listening = port > 0 && system.listener(port: port) != nil
+                if !listening {
+                    let bundle = endpoint?.bundleID ?? MihomoFamily.bundleID(for: spec.id)
+                    if !bundle.isEmpty { _ = native.openBundle(bundle) }
+                    switched = CtlResult(code: 1, stdout: "", stderr: "客户端未连接\n")
+                } else {
+                    switched = native.setProxy(port: port, kind: spec.proxyProtocol)
+                }
             } else if spec.id == "shadowrocket", system.listener(port: spec.proxyPort) == nil {
                 _ = native.openApplication("Shadowrocket")
                 switched = native.setProxy(port: spec.proxyPort, kind: spec.proxyProtocol)
@@ -914,6 +1009,11 @@ public final class Engine {
         withLock { localNetworkUp = local.outcome.up }
         var jobs: [(ClientSpec, CheckTarget)] = []
         for client in enabled {
+            var spec = client
+            if let endpoint = withLock({ endpoints.first { $0.clientID == client.id } }), endpoint.mixedPort > 0 {
+                spec.proxyPort = endpoint.mixedPort
+            }
+            guard (1...65535).contains(spec.proxyPort) else { continue }
             let last = withLock { lastSiteCheck[client.id] }
             let pause = withLock { pauses[client.id] ?? LinePause() }
             if !PausePolicy.shouldProbe(state: pause, now: now, force: force) { continue }
@@ -925,7 +1025,7 @@ public final class Engine {
                 slowed: slowed,
                 allDown: allDown && local.outcome.up
             ) {
-                jobs.append(contentsOf: CheckCatalog.throughProxy.map { (client, $0) })
+                jobs.append(contentsOf: CheckCatalog.throughProxy.map { (spec, $0) })
             }
         }
         withLock {
@@ -968,6 +1068,16 @@ public final class Engine {
                     state: pauses[id] ?? LinePause(),
                     now: now
                 )
+            }
+            for client in enabled where grouped[client.id] == nil {
+                if let observation = observations[client.id], Self.hardFailure(observation) {
+                    pauses[client.id] = PausePolicy.record(
+                        failed: true,
+                        reason: observation.error ?? "客户端未连接",
+                        state: pauses[client.id] ?? LinePause(),
+                        now: now
+                    )
+                }
             }
             let cards = latestCardsUnlocked()
             let current = cards.first { $0.key.clientID == currentID && $0.key.node == nil }

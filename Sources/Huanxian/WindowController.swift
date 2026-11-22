@@ -156,7 +156,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                     apiPort: line.apiPort,
                     enabled: line.enabled,
                     order: line.order,
-                    mode: line.mode == "adapter" ? .adapter : .vpnCtl,
+                    mode: LineEditor.mode(stored: line.mode),
                     scriptPath: line.scriptPath
                 )
             }
@@ -272,7 +272,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             name.font = NSFont.boldSystemFont(ofSize: 13)
             name.preferredMaxLayoutWidth = 460
             name.maximumNumberOfLines = 4
-            let port = line.apiPort.map { "127.0.0.1:\(line.port)（API \($0) 不调用）" } ?? "127.0.0.1:\(line.port)"
+            let port = LineEditor.portCaption(port: line.port, apiPort: line.apiPort, mode: line.mode)
             let delay: String
             if let ms = line.latencyMs {
                 delay = "\(ms) ms"
@@ -369,7 +369,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         editAPI.stringValue = line.apiPort.map(String.init) ?? ""
         editScript.stringValue = line.scriptPath
         editProtocol.selectItem(at: line.proxyProtocol == .socks ? 1 : 0)
-        editMode.selectItem(at: modeIndex(line.mode))
+        editMode.selectItem(at: line.mode.editorIndex)
         editEnabled.state = line.enabled ? .on : .off
         updating = false
     }
@@ -385,25 +385,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             apiPort: api == 0 ? nil : api,
             enabled: editEnabled.state == .on,
             order: selectedIndex,
-            mode: modeFromIndex(editMode.indexOfSelectedItem),
+            mode: AdapterMode.fromEditorIndex(editMode.indexOfSelectedItem),
             scriptPath: editScript.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         )
-    }
-
-    private func modeIndex(_ mode: AdapterMode) -> Int {
-        switch mode {
-        case .adapter: return 0
-        case .vpnCtl: return 1
-        case .native, .unknown: return 2
-        }
-    }
-
-    private func modeFromIndex(_ index: Int) -> AdapterMode {
-        switch index {
-        case 0: return .adapter
-        case 1: return .vpnCtl
-        default: return .native
-        }
     }
 
     @objc private func unpauseLine(_ sender: NSButton) {

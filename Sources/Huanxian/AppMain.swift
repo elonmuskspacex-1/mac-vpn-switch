@@ -436,13 +436,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func paintSelection(checking: Bool) {
         let snap = engine.snapshot()
-        let picture = engine.latestClashPicture()
-        let note = picture.map { NativeLogic.clashDetail(portOpen: true, picture: $0) } ?? ""
+        var nodesByClient: [String: [ClashNode]] = [:]
+        var notes: [String: String] = [:]
+        for view in engine.controllerViews() {
+            nodesByClient[view.clientID] = view.nodes
+            notes[view.clientID] = view.note
+        }
         let entries = SelectionList.entries(
             lines: snap.lines,
             cards: engine.scoreboard(),
-            nodes: picture?.listedNodes ?? [],
-            clashNote: note,
+            nodesByClient: nodesByClient,
+            notesByClient: notes,
             currentID: snap.active
         )
         let progress = engine.checkProgress()

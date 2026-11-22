@@ -306,10 +306,19 @@ private final class FakeNative: NativeControlling {
     func openApplication(_ name: String) -> CtlResult {
         CtlResult(code: 0, stdout: name, stderr: "")
     }
+
+    func openBundle(_ bundleID: String) -> CtlResult {
+        CtlResult(code: 0, stdout: bundleID, stderr: "")
+    }
 }
 
 private final class RecordingClash: ClashPicturing {
     var secrets: [String?] = []
+    func pictureUnix(path: String, secret: String?) -> ClashPicture { .unavailable }
+    func selectNode(port: Int, unixPath: String, secret: String?, group: String, node: String) -> CtlResult {
+        _ = (port, unixPath, secret, group, node)
+        return CtlResult(code: 126, stdout: "", stderr: "forbidden: activate blocked by HUANXIAN_FORBID_SWITCH\n")
+    }
     func picture(port: Int, secret: String?) -> ClashPicture {
         secrets.append(secret)
         guard secret == "fixture-marker" else { return .needsSecret }

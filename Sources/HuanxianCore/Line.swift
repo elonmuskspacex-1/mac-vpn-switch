@@ -24,6 +24,22 @@ public enum AdapterMode: Equatable {
         }
     }
 
+    public var editorIndex: Int {
+        switch self {
+        case .adapter: return 0
+        case .vpnCtl: return 1
+        case .native, .unknown: return 2
+        }
+    }
+
+    public static func fromEditorIndex(_ index: Int) -> AdapterMode {
+        switch index {
+        case 0: return .adapter
+        case 1: return .vpnCtl
+        default: return .native
+        }
+    }
+
     public var usesScript: Bool {
         switch self {
         case .adapter, .vpnCtl: return true
@@ -99,6 +115,24 @@ public struct ClientSpec: Codable, Equatable {
     }
 }
 
+public enum LineEditor {
+    public static let modeTitles = ["适配脚本", "vpn_ctl 兼容", "原生"]
+
+    public static func mode(stored: String) -> AdapterMode {
+        AdapterMode(raw: stored)
+    }
+
+    public static func portCaption(port: Int, apiPort: Int?, mode: String) -> String {
+        if mode == "native", let apiPort {
+            return "127.0.0.1:\(port)（API \(apiPort)）"
+        }
+        if let apiPort {
+            return "127.0.0.1:\(port)（API \(apiPort) 不调用）"
+        }
+        return "127.0.0.1:\(port)"
+    }
+}
+
 public enum ClientID {
     /// Ids are passed to scripts as a single argument. Keep them free of shell syntax.
     public static func isSafe(_ id: String) -> Bool {
@@ -141,6 +175,17 @@ public enum ClientCatalog {
                 apiPort: nil,
                 enabled: true,
                 order: 2,
+                mode: .native,
+                scriptPath: ""
+            ),
+            ClientSpec(
+                id: "swiftgate",
+                label: "SwiftGate",
+                proxyPort: 0,
+                proxyProtocol: .http,
+                apiPort: nil,
+                enabled: true,
+                order: 3,
                 mode: .native,
                 scriptPath: ""
             ),
@@ -239,7 +284,9 @@ public enum ClientCatalog {
             if client.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return "\(client.id) 缺少显示名"
             }
-            if !(1...65535).contains(client.proxyPort) {
+            if client.proxyPort == 0 && client.mode == .native {
+                // Port is filled in at runtime from the mihomo core process.
+            } else if !(1...65535).contains(client.proxyPort) {
                 return "\(client.label) 的本机端口无效"
             }
             if let api = client.apiPort, !(1...65535).contains(api) {

@@ -167,6 +167,9 @@ public enum CLIMain {
         }
         text += "当前客户端=\(summary.id.isEmpty ? "unknown" : summary.id)\n"
         text += "状态=\(summary.healthy ? "通" : "断")\n"
+        for suggestion in MihomoFamily.suggestions(appPaths: installedApps(), existingIDs: clients.map(\.id)) {
+            text += "可添加 \(suggestion.label)，尚未加入线路，不会自动启用。\n"
+        }
         let failed = found.contains { !$0.ok }
         return CLIResult(code: failed && found.allSatisfy { !$0.ok } ? 1 : 0, body: text)
     }
@@ -243,6 +246,16 @@ public enum CLIMain {
         default:
             return false
         }
+    }
+
+    private static func installedApps() -> [String] {
+        #if canImport(Darwin)
+        return ["/Applications/SwiftGate.app", "/Applications/Clash Verge.app", "/Applications/极连云.app"].filter {
+            FileManager.default.fileExists(atPath: $0)
+        }
+        #else
+        return []
+        #endif
     }
 
     private static func localSystem(_ env: [String: String], override: SystemView?) -> SystemView {

@@ -26,8 +26,10 @@ public enum SelectionList {
     public static func entries(
         lines: [LineStatus],
         cards: [Scorecard],
-        nodes: [ClashNode],
-        clashNote: String,
+        nodes: [ClashNode] = [],
+        nodesByClient: [String: [ClashNode]] = [:],
+        clashNote: String = "",
+        notesByClient: [String: String] = [:],
         currentID: String
     ) -> [SelectionEntry] {
         var rows: [SelectionEntry] = []
@@ -36,8 +38,9 @@ public enum SelectionList {
             let score = card?.score ?? line.score
             let band = card?.band ?? line.band
             var parts = [line.pauseReason, line.scriptError]
-            if line.id == "clash", !clashNote.isEmpty, !line.scriptError.contains(clashNote) {
-                parts.append(clashNote)
+            let note = line.id == "clash" && !clashNote.isEmpty ? clashNote : (notesByClient[line.id] ?? "")
+            if !note.isEmpty, !line.scriptError.contains(note) {
+                parts.append(note)
             }
             let detail = parts.filter { !$0.isEmpty }.joined(separator: " ")
             rows.append(SelectionEntry(
@@ -49,16 +52,20 @@ public enum SelectionList {
                 current: line.id == currentID || line.active
             ))
         }
-        for node in nodes {
-            rows.append(SelectionEntry(
-                clientID: "clash",
-                node: node.name,
-                label: "\(node.name) · \(node.group)",
-                detail: "mihomo 节点",
-                scoreText: "节点",
-                paused: false,
-                current: false
-            ))
+        var grouped = nodesByClient
+        if !nodes.isEmpty { grouped["clash", default: []].append(contentsOf: nodes) }
+        for (clientID, clientNodes) in grouped.sorted(by: { $0.key < $1.key }) {
+            for node in clientNodes {
+                rows.append(SelectionEntry(
+                    clientID: clientID,
+                    node: node.name,
+                    label: "\(node.name) · \(node.group)",
+                    detail: node.selectable ? "节点" : "不在任何组，无法切换",
+                    scoreText: "节点",
+                    paused: false,
+                    current: false
+                ))
+            }
         }
         return rows
     }

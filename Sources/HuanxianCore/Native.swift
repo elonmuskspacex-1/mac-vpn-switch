@@ -6,10 +6,36 @@ import Darwin
 public struct PortListener: Equatable {
     public var port: Int
     public var process: String
+    public var pid: Int
 
-    public init(port: Int, process: String) {
+    public init(port: Int, process: String, pid: Int = 0) {
         self.port = port
         self.process = process
+        self.pid = pid
+    }
+}
+
+public struct SocketListener: Equatable {
+    public var path: String
+    public var process: String
+    public var pid: Int
+
+    public init(path: String, process: String, pid: Int) {
+        self.path = path
+        self.process = process
+        self.pid = pid
+    }
+}
+
+public struct ProcessRecord: Equatable {
+    public var pid: Int
+    public var name: String
+    public var command: String
+
+    public init(pid: Int, name: String, command: String) {
+        self.pid = pid
+        self.name = name
+        self.command = command
     }
 }
 
@@ -32,6 +58,8 @@ public struct SystemView: Equatable {
     public var tunCIDRs: [String]
     /// Full process command lines, used to find `mihomo -d`.
     public var commandLines: [String]
+    public var records: [ProcessRecord]
+    public var unixSockets: [SocketListener]
 
     public init(
         httpEnabled: Bool = false,
@@ -48,7 +76,9 @@ public struct SystemView: Equatable {
         tunAddresses: [String] = [],
         defaultInterface: String = "",
         tunCIDRs: [String] = [],
-        commandLines: [String] = []
+        commandLines: [String] = [],
+        records: [ProcessRecord] = [],
+        unixSockets: [SocketListener] = []
     ) {
         self.httpEnabled = httpEnabled
         self.httpHost = httpHost
@@ -65,6 +95,8 @@ public struct SystemView: Equatable {
         self.defaultInterface = defaultInterface
         self.tunCIDRs = tunCIDRs
         self.commandLines = commandLines
+        self.records = records
+        self.unixSockets = unixSockets
     }
 
     public func listener(port: Int) -> String? {
@@ -82,8 +114,9 @@ public struct ClashPicture: Equatable {
     public var emptyGroups: [String]
     public var unauthorized: Bool
     public var listedNodes: [ClashNode]
+    public var diagnosis: String
 
-    public init(apiUp: Bool, selectors: Int, nodes: Int, alive: Int, providerNote: String, delayMissing: Bool, emptyGroups: [String] = [], unauthorized: Bool = false, listedNodes: [ClashNode] = []) {
+    public init(apiUp: Bool, selectors: Int, nodes: Int, alive: Int, providerNote: String, delayMissing: Bool, emptyGroups: [String] = [], unauthorized: Bool = false, listedNodes: [ClashNode] = [], diagnosis: String = "") {
         self.apiUp = apiUp
         self.selectors = selectors
         self.nodes = nodes
@@ -93,6 +126,7 @@ public struct ClashPicture: Equatable {
         self.emptyGroups = emptyGroups
         self.unauthorized = unauthorized
         self.listedNodes = listedNodes
+        self.diagnosis = diagnosis
     }
 
     public static let unavailable = ClashPicture(apiUp: false, selectors: 0, nodes: 0, alive: 0, providerNote: "", delayMissing: false)
@@ -102,10 +136,12 @@ public struct ClashPicture: Equatable {
 public struct ClashNode: Equatable, Codable {
     public var name: String
     public var group: String
+    public var selectable: Bool
 
-    public init(name: String, group: String) {
+    public init(name: String, group: String, selectable: Bool = true) {
         self.name = name
         self.group = group
+        self.selectable = selectable
     }
 }
 
@@ -138,16 +174,117 @@ public enum ClashJSON {
         }
         var note = ""
         if providersJSON.contains("EOF") { note = "EOF" }
+        let providers = providerNodes(in: providersJSON)
+        let grouped = Set(proxies.values.compactMap { $0 as? [String: Any] }.flatMap { $0["all"] as? [String] ?? [] })
+        let report = diagnose(proxies: proxies, providers: providers, groupedNames: grouped, emptyGroups: emptyGroups)
+        let usableLeaves = proxies.reduce(0) { count, item in
+            guard let info = item.value as? [String: Any] else { return count }
+            return count + (usableLeaf(name: item.key, type: info["type"] as? String ?? "") ? 1 : 0)
+        }
         return ClashPicture(
             apiUp: !proxiesJSON.isEmpty,
             selectors: selectors,
-            nodes: nodes,
+            nodes: usableLeaves,
             alive: alive,
             providerNote: note,
             delayMissing: delayStatus == 404,
-            emptyGroups: emptyGroups,
-            listedNodes: listedNodes(in: proxies)
+            emptyGroups: report.emptyGroups,
+            listedNodes: report.nodes,
+            diagnosis: report.diagnosis
         )
+    }
+
+    private static let builtinNames: Set<String> = ["DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS", "GLOBAL"]
+
+    static func usableLeaf(name: String, type: String) -> Bool {
+        if builtinNames.contains(name.uppercased()) { return false }
+        if SubscriptionNodes.isAnnouncement(name) { return false }
+        if metaTypes.contains(type) || metaTypes.contains(type.capitalized) { return false }
+        if type.compare("Compatible", options: .caseInsensitive) == .orderedSame { return false }
+        if type.isEmpty { return false }
+        return true
+    }
+
+    private struct ProviderNode {
+        var name: String
+        var type: String
+    }
+
+    private static func providerNodes(in json: String) -> [ProviderNode] {
+        guard let data = json.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let providers = root["providers"] as? [String: Any] else { return [] }
+        var nodes: [ProviderNode] = []
+        for (_, value) in providers {
+            guard let info = value as? [String: Any] else { continue }
+            let proxies = info["proxies"] as? [[String: Any]] ?? []
+            for proxy in proxies {
+                let name = proxy["name"] as? String ?? ""
+                if name.isEmpty { continue }
+                nodes.append(ProviderNode(name: name, type: proxy["type"] as? String ?? ""))
+            }
+        }
+        return nodes
+    }
+
+    private static func diagnose(
+        proxies: [String: Any],
+        providers: [ProviderNode],
+        groupedNames: Set<String>,
+        emptyGroups: [String]
+    ) -> (emptyGroups: [String], nodes: [ClashNode], diagnosis: String) {
+        var types: [String: String] = [:]
+        for (name, value) in proxies {
+            guard let info = value as? [String: Any] else { continue }
+            types[name] = info["type"] as? String ?? ""
+        }
+        var unmatched: [(name: String, filter: String)] = []
+        var globalNames: [String] = []
+        for (name, value) in proxies {
+            guard let info = value as? [String: Any] else { continue }
+            let type = types[name] ?? ""
+            guard type == "Selector" || type == "URLTest" || type == "Fallback" else { continue }
+            let all = info["all"] as? [String] ?? []
+            if name == "GLOBAL" { globalNames = all }
+            let usable = all.filter { usableLeaf(name: $0, type: types[$0] ?? "") }
+            if usable.isEmpty {
+                unmatched.append((name, info["filter"] as? String ?? ""))
+            }
+        }
+        var nodes: [ClashNode] = []
+        var seen = Set<String>()
+        for name in globalNames where usableLeaf(name: name, type: types[name] ?? "") && seen.insert(name).inserted {
+            nodes.append(ClashNode(name: name, group: "GLOBAL"))
+        }
+        var infoCount = 0
+        for provider in providers {
+            if SubscriptionNodes.isAnnouncement(provider.name) {
+                infoCount += 1
+                continue
+            }
+            guard usableLeaf(name: provider.name, type: provider.type) else { continue }
+            if groupedNames.contains(provider.name) { continue }
+            if seen.insert(provider.name).inserted {
+                nodes.append(ClashNode(name: provider.name, group: "不在任何组", selectable: false))
+            }
+        }
+        var parts: [String] = []
+        if nodes.filter(\.selectable).isEmpty { parts.append("没有可用节点") }
+        if !providers.isEmpty {
+            parts.append("订阅里有 \(providers.count) 个节点，其中 \(infoCount) 个是信息节点")
+        }
+        for item in unmatched {
+            if item.filter.isEmpty {
+                parts.append("代理组 \(item.name) 的筛选没有匹配到节点")
+            } else {
+                parts.append("代理组 \(item.name) 的筛选「\(item.filter)」没有匹配到节点")
+            }
+        }
+        if nodes.contains(where: { !$0.selectable }) {
+            parts.append("有 \(nodes.filter { !$0.selectable }.count) 个节点不在任何组，无法切换")
+        }
+        let labels = unmatched.map { item in item.filter.isEmpty ? item.name : "\(item.name)（\(item.filter)）" }
+        return (labels, nodes, parts.joined(separator: "。"))
     }
 
     /// Nodes inside GLOBAL and the fullest selector. Empty filter groups stay out of this list.
@@ -294,8 +431,9 @@ public enum LsofText {
             let portText = address.split(separator: ":").last.map(String.init) ?? ""
             let digits = portText.filter(\.isNumber)
             guard let port = Int(digits), port > 0 else { continue }
-            if !found.contains(where: { $0.port == port }) {
-                found.append(PortListener(port: port, process: name))
+            let pid = columns.count > 1 ? Int(columns[1]) ?? 0 : 0
+            if !found.contains(where: { $0.port == port && $0.pid == pid }) {
+                found.append(PortListener(port: port, process: name, pid: pid))
             }
         }
         return found
@@ -303,33 +441,57 @@ public enum LsofText {
 }
 
 public enum NativeLogic {
-    public static func observe(clients: [ClientSpec], system: SystemView, clash: ClashPicture?) -> [LineObservation] {
+    public static func observe(
+        clients: [ClientSpec],
+        system: SystemView,
+        clash: ClashPicture?,
+        endpoints: [MihomoEndpoint] = [],
+        pictures: [String: ClashPicture] = [:]
+    ) -> [LineObservation] {
         let overlap = fakeIPOverlap(system)
         return clients.map { client in
-            let owner = system.listener(port: client.proxyPort)
-            let processUp = processRunning(client, system)
-            let current = isCurrent(client, system)
-            var notes: [String] = []
-            if let owner, !expectedOwner(client, owner) {
-                notes.append("端口 \(client.proxyPort) 被 \(owner) 占用")
+            let endpoint = endpoints.first { $0.clientID == client.id }
+            let port = (endpoint?.mixedPort ?? 0) > 0 ? endpoint!.mixedPort : client.proxyPort
+            let owner = port > 0 ? system.listener(port: port) : nil
+            let processUp = processRunning(client, system) || endpoint?.running == true
+            var current = isCurrent(client, system)
+            if let endpoint, proxyMatches(system, port: endpoint.mixedPort) { current = true }
+            if let endpoint, endpoint.tun, system.defaultInterface.lowercased().hasPrefix("utun"), !system.httpEnabled, !system.httpsEnabled, !system.socksEnabled, !system.processes.contains(where: { $0.lowercased().contains("macpacket") }) {
+                current = true
             }
-            if processUp && owner == nil {
+            var notes: [String] = []
+            if let owner, !expectedOwner(client, owner), endpoint == nil {
+                notes.append("端口 \(port) 被 \(owner) 占用")
+            }
+            if processUp && owner == nil && (endpoint?.mixedPort ?? 0) == 0 && client.id != "swiftgate" && client.id != "clashverge" {
                 notes.append("客户端未连接")
             }
-            if client.id == "clash", let clash {
-                notes.append(clashDetail(portOpen: owner != nil, picture: clash))
+            if let endpoint {
+                if !endpoint.running || (endpoint.mixedPort == 0 && endpoint.controllerSocket.isEmpty && owner == nil) {
+                    notes.append("客户端未连接")
+                } else if !endpoint.note.isEmpty {
+                    notes.append(endpoint.note)
+                }
+            } else if client.id == "swiftgate" || client.id == "clashverge" {
+                notes.append("客户端未连接")
+            }
+            let familyPicture = pictures[client.id] ?? (client.id == "clash" ? clash : nil)
+            if let familyPicture, client.id == "clash" || endpoints.contains(where: { $0.clientID == client.id }) {
+                notes.append(clashDetail(portOpen: owner != nil || (endpoints.first { $0.clientID == client.id }?.mixedPort ?? 0) > 0, picture: familyPicture))
             }
             if overlap, client.id == "shadowrocket" || client.id == "clash" {
                 notes.append("小火箭 TUN 198.18.0.1/24 与 mihomo fake-ip 198.18.0.1/16 重叠")
             }
-            let running = owner != nil || (client.id == "shadowrocket" && tunActive(system))
-            let detail = notes.filter { !$0.isEmpty }.joined(separator: "。")
+            let running = owner != nil || endpoint?.running == true || (client.id == "shadowrocket" && tunActive(system))
+            var uniqueNotes: [String] = []
+            for note in notes where !note.isEmpty && !uniqueNotes.contains(note) { uniqueNotes.append(note) }
+            let detail = uniqueNotes.joined(separator: "。")
             return LineObservation(
                 id: client.id,
                 running: running,
                 isCurrent: current,
                 healthy: current ? (detail.contains("没有可用节点") ? false : true) : nil,
-                proxy: current ? "127.0.0.1:\(client.proxyPort)" : "",
+                proxy: current && port > 0 ? "127.0.0.1:\(port)" : "",
                 ok: true,
                 exitCode: 0,
                 output: detail,
@@ -349,6 +511,12 @@ public enum NativeLogic {
         if !picture.emptyGroups.isEmpty {
             extra = "。代理组 \(picture.emptyGroups.joined(separator: "、")) 的筛选没有匹配到节点"
         }
+        if !picture.diagnosis.isEmpty {
+            var text = portOpen ? "端口已开，但\(picture.diagnosis)" : picture.diagnosis
+            if picture.providerNote == "EOF" { text += "。订阅刷新失败（EOF）" }
+            if picture.delayMissing { text += "。delay 接口返回 404，改用端口和订阅状态判断" }
+            return text
+        }
         if picture.nodes == 0 || picture.alive == 0 {
             let why = picture.providerNote.isEmpty ? "订阅里没有可用节点" : "订阅刷新失败（\(picture.providerNote)）"
             var text = portOpen ? "端口已开，但没有可用节点。\(why)" : why
@@ -357,6 +525,15 @@ public enum NativeLogic {
         }
         if picture.delayMissing { return "delay 接口返回 404，改用端口和订阅状态判断" + extra }
         return extra.isEmpty ? "" : String(extra.dropFirst())
+    }
+
+    private static func proxyMatches(_ system: SystemView, port: Int) -> Bool {
+        guard port > 0 else { return false }
+        let loopback = ["127.0.0.1", "localhost", "::1"]
+        let http = system.httpEnabled && loopback.contains(system.httpHost) && system.httpPort == port
+        let https = system.httpsEnabled && loopback.contains(system.httpsHost) && system.httpsPort == port
+        let socks = system.socksEnabled && loopback.contains(system.socksHost) && system.socksPort == port
+        return http || https || socks
     }
 
     private static func isCurrent(_ client: ClientSpec, _ system: SystemView) -> Bool {
@@ -477,6 +654,8 @@ public enum PausePolicy {
 
 public protocol ClashPicturing: AnyObject {
     func picture(port: Int, secret: String?) -> ClashPicture
+    func pictureUnix(path: String, secret: String?) -> ClashPicture
+    func selectNode(port: Int, unixPath: String, secret: String?, group: String, node: String) -> CtlResult
 }
 
 public enum MihomoConfigText {
@@ -613,6 +792,7 @@ public protocol NativeControlling: AnyObject {
     func readSystem() -> SystemView
     func setProxy(port: Int, kind: ProxyProtocol) -> CtlResult
     func openApplication(_ name: String) -> CtlResult
+    func openBundle(_ bundleID: String) -> CtlResult
 }
 
 public final class EmptyNative: NativeControlling {
@@ -623,6 +803,9 @@ public final class EmptyNative: NativeControlling {
     }
     public func openApplication(_ name: String) -> CtlResult {
         CtlResult(code: 1, stdout: "", stderr: "当前环境不能打开 \(name)\n")
+    }
+    public func openBundle(_ bundleID: String) -> CtlResult {
+        CtlResult(code: 1, stdout: "", stderr: "当前环境不能打开 \(bundleID)\n")
     }
 }
 
@@ -643,8 +826,8 @@ public final class DarwinNativeControl: NativeControlling {
         let socks = run(["-getsocksfirewallproxy", chosen])
         let lsof = runProgram("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"])
         let tuns = IfconfigText.tuns(from: runProgram("/sbin/ifconfig", ["-a"]))
-        let commands = DarwinProcesses.commandLines()
-        let names = ProcessText.names(from: commands.joined(separator: "\n"))
+        let records = DarwinProcesses.records()
+        let names = records.map(\.name)
         return SystemView(
             httpEnabled: NetworksetupText.enabled(from: web),
             httpHost: NetworksetupText.server(from: web),
@@ -660,7 +843,9 @@ public final class DarwinNativeControl: NativeControlling {
             tunAddresses: tuns.map(\.address),
             defaultInterface: RouteText.defaultInterface(from: runProgram("/sbin/route", ["-n", "get", "default"])),
             tunCIDRs: tuns.map { "\($0.address)/\($0.prefix)" },
-            commandLines: commands
+            commandLines: records.map(\.command),
+            records: records,
+            unixSockets: unixSockets(for: records)
         )
     }
 
@@ -703,6 +888,29 @@ public final class DarwinNativeControl: NativeControlling {
         return CtlResult(code: 0, stdout: output, stderr: "")
     }
 
+    public func openBundle(_ bundleID: String) -> CtlResult {
+        let output = runProgram("/usr/bin/open", ["-b", bundleID])
+        return CtlResult(code: 0, stdout: output, stderr: "")
+    }
+
+    private func unixSockets(for records: [ProcessRecord]) -> [SocketListener] {
+        let interesting = records.filter { record in
+            let lower = (record.name + record.command).lowercased()
+            return lower.contains("mihomo") || lower.contains("jilianyun") || lower.contains("swiftgate") || lower.contains("verge") || record.name == "core"
+        }
+        var sockets: [SocketListener] = []
+        for record in interesting {
+            let text = runProgram("/usr/sbin/lsof", ["-nP", "-a", "-p", String(record.pid), "-U"])
+            for raw in text.split(whereSeparator: \.isNewline) {
+                let line = String(raw)
+                guard let path = line.split(whereSeparator: \.isWhitespace).map(String.init).last(where: { $0.contains(".sock") || $0.hasPrefix("/") }) else { continue }
+                if path == "NAME" { continue }
+                sockets.append(SocketListener(path: path, process: record.name, pid: record.pid))
+            }
+        }
+        return sockets
+    }
+
     private func run(_ args: [String]) -> String {
         runProgram("/usr/sbin/networksetup", args)
     }
@@ -714,8 +922,19 @@ public final class DarwinNativeControl: NativeControlling {
 }
 
 enum DarwinProcesses {
+    static func records() -> [ProcessRecord] {
+        commandLines().compactMap { pair in
+            let command = pair.command
+            guard !command.isEmpty else { return nil }
+            let name = command.split(separator: " ").first.map { part in
+                part.split(separator: "/").last.map(String.init) ?? String(part)
+            } ?? command
+            return ProcessRecord(pid: Int(pair.pid), name: name, command: command)
+        }
+    }
+
     /// Arguments of this user's processes via `sysctl`, not `ps`.
-    static func commandLines() -> [String] {
+    static func commandLines() -> [(pid: Int32, command: String)] {
         var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
         var size = 0
         if call(&name, nil, &size) != 0 || size <= 0 { return [] }
@@ -726,11 +945,11 @@ enum DarwinProcesses {
         }
         if listed != 0 { return [] }
         let used = size / MemoryLayout<kinfo_proc>.stride
-        var lines: [String] = []
+        var lines: [(pid: Int32, command: String)] = []
         for proc in info.prefix(used) {
             let pid = proc.kp_proc.p_pid
             if pid <= 0 { continue }
-            if let line = arguments(pid: pid), !line.isEmpty { lines.append(line) }
+            if let line = arguments(pid: pid), !line.isEmpty { lines.append((pid, line)) }
         }
         return lines
     }

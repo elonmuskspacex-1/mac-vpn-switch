@@ -195,7 +195,9 @@ public enum CatalogDetector {
         scripts: ScriptRunning,
         timeout: TimeInterval,
         system: SystemView? = nil,
-        clash: ClashPicture? = nil
+        clash: ClashPicture? = nil,
+        endpoints: [MihomoEndpoint] = [],
+        pictures: [String: ClashPicture] = [:]
     ) -> [LineObservation] {
         var output: [LineObservation] = []
         let enabled = ClientCatalog.enabled(in: clients)
@@ -213,7 +215,7 @@ public enum CatalogDetector {
             }
         }
         if let system {
-            output.append(contentsOf: NativeLogic.observe(clients: natives, system: system, clash: clash))
+            output.append(contentsOf: NativeLogic.observe(clients: natives, system: system, clash: clash, endpoints: endpoints, pictures: pictures))
         } else {
             for client in natives {
                 output.append(LineObservation(

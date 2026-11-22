@@ -46,6 +46,48 @@ final class SelectionListTests: XCTestCase {
         XCTAssertTrue(rows[0].detail.contains("没有可用节点") || rows[0].detail.contains("没有匹配"))
     }
 
+    func testBuiltinOnlyGroupsExplainProviderNodes() {
+        let proxies = """
+        {"proxies":{
+          "AI":{"type":"Selector","now":"COMPATIBLE","all":["COMPATIBLE"],"filter":"化A"},
+          "GLOBAL":{"type":"Selector","now":"DIRECT","all":["DIRECT","REJECT","COMPATIBLE","AI"]},
+          "PROXY":{"type":"Selector","now":"AI","all":["AI","COMPATIBLE"]},
+          "DIRECT":{"type":"Direct"},
+          "REJECT":{"type":"Reject"},
+          "COMPATIBLE":{"type":"Compatible"},
+          "AI":{"type":"Selector","now":"COMPATIBLE","all":["COMPATIBLE"],"filter":"化A"}
+        }}
+        """
+        let providers = """
+        {"providers":{"sub":{"proxies":[
+          {"name":"香港 01","type":"Vless"},
+          {"name":"套餐到期","type":"Vless"},
+          {"name":"剩余流量","type":"Vless"}
+        ]}}}
+        """
+        let picture = ClashJSON.picture(proxiesJSON: proxies, providersJSON: providers, delayStatus: 404)
+        XCTAssertEqual(picture.nodes, 0)
+        XCTAssertTrue(picture.diagnosis.contains("没有可用节点"))
+        XCTAssertTrue(picture.diagnosis.contains("化A"))
+        XCTAssertTrue(picture.diagnosis.contains("信息节点"))
+        XCTAssertTrue(picture.diagnosis.contains("不在任何组"))
+        XCTAssertEqual(picture.listedNodes.map(\.name), ["香港 01"])
+        XCTAssertFalse(picture.listedNodes[0].selectable)
+        let detail = NativeLogic.clashDetail(portOpen: true, picture: picture)
+        let paused = SelectionList.entries(
+            lines: [line("clash", "mihomo", scriptError: detail + "。小火箭 TUN 198.18.0.1/24 与 mihomo fake-ip 198.18.0.1/16 重叠", paused: true, pauseReason: "已暂停（3 次失败）")],
+            cards: [],
+            nodes: picture.listedNodes,
+            clashNote: detail,
+            currentID: ""
+        )
+        XCTAssertTrue(paused[0].paused)
+        XCTAssertTrue(paused[0].detail.contains("没有可用节点"))
+        XCTAssertTrue(paused[0].detail.contains("重叠"))
+        XCTAssertTrue(paused[0].detail.contains("已暂停"))
+        XCTAssertEqual(paused[1].detail, "不在任何组，无法切换")
+    }
+
     func testMissingControllerIsExplained() {
         let note = NativeLogic.clashDetail(portOpen: true, picture: .needsSecret)
         let rows = SelectionList.entries(

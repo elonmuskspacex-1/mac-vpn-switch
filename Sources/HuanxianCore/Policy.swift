@@ -115,6 +115,8 @@ public enum LinePicker {
         case "shadowrocket": return "小火箭"
         case "clash": return "mihomo"
         case "jilianyun": return "极连云"
+        case "swiftgate": return "SwiftGate"
+        case "clashverge": return "Clash Verge"
         default: return id.isEmpty ? "未知" : id
         }
     }
