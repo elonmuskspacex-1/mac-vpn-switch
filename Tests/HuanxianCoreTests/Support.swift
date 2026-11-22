@@ -83,6 +83,7 @@ func makeEngine(
     clock: Date? = nil
 ) -> (Engine, FakeCtl, FakeProber, URL, Box) {
     let dir = makeTempDir()
+    ClientCatalog.save(scriptPreset(path: "/tmp/test-ctl.sh"), to: AppPaths(root: dir).clients)
     let ctl = FakeCtl(fields: fields)
     let prober = FakeProber()
     let box = Box(now)
@@ -101,6 +102,14 @@ func makeEngine(
 final class Box {
     var now: Date
     init(_ now: Date) { self.now = now }
+}
+
+func scriptPreset(path: String) -> [ClientSpec] {
+    [
+        ClientSpec(id: "shadowrocket", label: "小火箭", proxyPort: 1082, proxyProtocol: .socks, apiPort: nil, enabled: true, order: 0, mode: .vpnCtl, scriptPath: path),
+        ClientSpec(id: "clash", label: "mihomo", proxyPort: 7890, proxyProtocol: .http, apiPort: 9090, enabled: true, order: 1, mode: .vpnCtl, scriptPath: path),
+        ClientSpec(id: "jilianyun", label: "极连云", proxyPort: 7892, proxyProtocol: .http, apiPort: nil, enabled: true, order: 2, mode: .vpnCtl, scriptPath: path),
+    ]
 }
 
 func sample(_ client: String, ms: Int?, reachable: Bool = true, at: Date = Date(timeIntervalSince1970: 1_700_000_000)) -> ProbeSample {

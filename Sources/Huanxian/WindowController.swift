@@ -9,6 +9,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     var onSpeedtest: () -> Void = {}
     var onRefresh: () -> Void = {}
     var onSwitch: (String) -> Void = { _ in }
+    var onUnpause: (String) -> Void = { _ in }
     var onAuto: (Bool) -> Void = { _ in }
     var onLaunch: (Bool) -> Void = { _ in }
     var onHotkey: (Bool) -> Void = { _ in }
@@ -45,7 +46,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private let modelField = NSTextField(string: "")
     private let analysisView = NSTextView()
     private let logView = NSTextView()
-    private let clientHint = NSTextField(wrappingLabelWithString: "真正切换只调用这条线路自己的脚本。适配脚本执行 activate；vpn_ctl 兼容模式执行 switch <id>。脚本不认识这个 id、找不到、不可执行、超时或失败时，只有这一条显示错误和脚本输出。换线不会自己改系统代理。新客户端要先写好脚本，再在这里添加。")
+    private let clientHint = NSTextField(wrappingLabelWithString: "原生模式由换线自己看系统代理和本机端口，并用 networksetup 切到这条线路的端口，不再调用 vpn_ctl.sh。适配脚本执行 activate；vpn_ctl 兼容模式仍执行 switch <id>。取消勾选“启用”会在设置里禁用这个客户端。连续 3 次断或不可达会暂停，自动换线不再选它。")
     private let clientNoteLabel = NSTextField(wrappingLabelWithString: "")
     private let linePicker = NSPopUpButton()
     private let editID = NSTextField(string: "")
@@ -88,7 +89,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         endpointField.placeholderString = "https://example.com/v1/chat/completions"
         modelField.placeholderString = "模型名，可留空"
         editProtocol.addItems(withTitles: ["http", "socks"])
-        editMode.addItems(withTitles: ["适配脚本", "vpn_ctl 兼容"])
+        editMode.addItems(withTitles: ["适配脚本", "vpn_ctl 兼容", "原生"])
         editScript.placeholderString = "~/Library/Application Support/换线/adapters/my.sh"
         editID.placeholderString = "线路 id"
         linePicker.target = self
@@ -261,6 +262,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         for line in snap.lines {
             var title = line.active ? "\(line.label) · 当前" : line.label
             if !line.enabled { title += " · 已停用" }
+            if line.paused { title += " · \(line.pauseReason)" }
             if !line.scriptError.isEmpty { title += "  \(line.scriptError)" }
             let name = NSTextField(labelWithString: title)
             name.font = NSFont.boldSystemFont(ofSize: 13)
@@ -285,11 +287,16 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             switchButton.identifier = NSUserInterfaceItemIdentifier(line.id)
             switchButton.bezelStyle = .rounded
             switchButton.isEnabled = line.enabled && !line.active && !busy
+            let clearButton = NSButton(title: "取消暂停", target: self, action: #selector(unpauseLine(_:)))
+            clearButton.identifier = NSUserInterfaceItemIdentifier(line.id)
+            clearButton.bezelStyle = .rounded
+            clearButton.isHidden = !line.paused
             let rowView = row(
                 name,
                 NSTextField(labelWithString: port),
                 NSTextField(labelWithString: delay),
                 NSTextField(labelWithString: state),
+                clearButton,
                 switchButton
             )
             lineStack.addArrangedSubview(rowView)
@@ -356,7 +363,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         editAPI.stringValue = line.apiPort.map(String.init) ?? ""
         editScript.stringValue = line.scriptPath
         editProtocol.selectItem(at: line.proxyProtocol == .socks ? 1 : 0)
-        editMode.selectItem(at: line.mode == .vpnCtl ? 1 : 0)
+        editMode.selectItem(at: modeIndex(line.mode))
         editEnabled.state = line.enabled ? .on : .off
         updating = false
     }
@@ -372,9 +379,29 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             apiPort: api == 0 ? nil : api,
             enabled: editEnabled.state == .on,
             order: selectedIndex,
-            mode: editMode.indexOfSelectedItem == 1 ? .vpnCtl : .adapter,
+            mode: modeFromIndex(editMode.indexOfSelectedItem),
             scriptPath: editScript.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         )
+    }
+
+    private func modeIndex(_ mode: AdapterMode) -> Int {
+        switch mode {
+        case .adapter: return 0
+        case .vpnCtl: return 1
+        case .native, .unknown: return 2
+        }
+    }
+
+    private func modeFromIndex(_ index: Int) -> AdapterMode {
+        switch index {
+        case 0: return .adapter
+        case 1: return .vpnCtl
+        default: return .native
+        }
+    }
+
+    @objc private func unpauseLine(_ sender: NSButton) {
+        onUnpause(sender.identifier?.rawValue ?? "")
     }
 
     @objc private func pickLine(_ sender: NSPopUpButton) {

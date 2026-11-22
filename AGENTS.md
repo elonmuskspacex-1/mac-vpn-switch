@@ -1,8 +1,8 @@
 # 换线 / mac-vpn-switch
 
-Mac 菜单栏 App，带主窗口。只调用本机 `vpn_ctl.sh`，不保存订阅、密钥、节点名列表。
+Mac 菜单栏 App，带主窗口。默认原生模式：自己看系统代理和本机端口，用 `networksetup` 切换。旧的 `vpn_ctl.sh` 条目会迁到原生。自定义适配脚本仍可保留。订阅和密码只进钥匙串 `com.huanxian.app`。
 
-逻辑在 `Sources/HuanxianCore`（Linux 上 `swift test` 能编）。AppKit 界面在 `Sources/Huanxian`。线路在应用支持目录的 `clients.json`，每条一个适配脚本；默认三条走现有 `vpn_ctl.sh` 兼容模式。订阅和密码只进钥匙串 `com.huanxian.app`，不要写进仓库、日志或接口。
+逻辑在 `Sources/HuanxianCore`（Linux 上 `swift test` 能编）。AppKit 界面在 `Sources/Huanxian`。连续 3 次断或不可达的线路会暂停，自动换线跳过它，探测退避到最多 30 分钟。
 
 ## Build & Test
 - `make test` — `swift test`，不切网。Mac 上还会再编一次 App

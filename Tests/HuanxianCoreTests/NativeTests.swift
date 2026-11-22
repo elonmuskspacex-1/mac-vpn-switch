@@ -1,0 +1,208 @@
+import XCTest
+@testable import HuanxianCore
+
+final class NativeModeTests: XCTestCase {
+    func testLegacyVpnCtlMigratesAndUnknownModeSurvives() throws {
+        let dir = makeTempDir()
+        let url = dir.appendingPathComponent("clients.json")
+        let raw = """
+        [
+          {"id":"clash","label":"mihomo","proxyPort":7890,"protocol":"http","apiPort":9090,"enabled":true,"order":0,"mode":"vpn_ctl","scriptPath":"/Users/apple/.hermes/skills/devops/vpn-stability-agent/scripts/vpn_ctl.sh"},
+          {"id":"extra","label":"以后","proxyPort":1,"protocol":"http","enabled":true,"order":1,"mode":"future-box","scriptPath":""}
+        ]
+        """
+        try raw.write(to: url, atomically: true, encoding: .utf8)
+        let loaded = ClientCatalog.loadOrCreate(at: url, vpnCtlPath: "/tmp/vpn_ctl.sh")
+        XCTAssertEqual(loaded[0].mode, .native)
+        XCTAssertEqual(loaded[0].scriptPath, "")
+        XCTAssertEqual(loaded[1].mode, .unknown("future-box"))
+        let again = ClientCatalog.load(from: url)
+        XCTAssertEqual(again.clients[1].mode, .unknown("future-box"))
+        let text = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(text.contains("future-box"))
+        XCTAssertFalse(text.contains("vpn_ctl.sh"))
+    }
+
+    func testClashEmptyProviderAndPortOwner() {
+        let proxies = #"{"proxies":{"GLOBAL":{"type":"Selector","all":[],"now":"DIRECT"}}}"#
+        let providers = #"{"providers":{"sub":{"vehicleType":"HTTP","note":"EOF"}}}"#
+        let picture = ClashJSON.picture(proxiesJSON: proxies, providersJSON: providers, delayStatus: 404)
+        XCTAssertEqual(picture.nodes, 0)
+        XCTAssertEqual(picture.providerNote, "EOF")
+        XCTAssertTrue(picture.delayMissing)
+        let detail = NativeLogic.clashDetail(portOpen: true, picture: picture)
+        XCTAssertTrue(detail.contains("没有可用节点"))
+        XCTAssertTrue(detail.contains("EOF"))
+        XCTAssertTrue(detail.contains("404"))
+        let system = SystemView(
+            httpEnabled: true,
+            httpHost: "127.0.0.1",
+            httpPort: 7890,
+            listeners: [PortListener(port: 7890, process: "hermes"), PortListener(port: 1082, process: "Shadowrocket")],
+            processes: ["mihomo", "Shadowrocket", "极连云"],
+            tunAddresses: ["198.18.0.1"]
+        )
+        let clients = ClientCatalog.defaults(vpnCtlPath: "")
+        let rows = NativeLogic.observe(clients: clients, system: system, clash: picture)
+        XCTAssertTrue(rows.first { $0.id == "clash" }?.error?.contains("被 hermes 占用") == true)
+        XCTAssertTrue(rows.first { $0.id == "clash" }?.error?.contains("没有可用节点") == true)
+        XCTAssertTrue(rows.first { $0.id == "jilianyun" }?.error?.contains("客户端未连接") == true)
+        XCTAssertTrue(rows.first { $0.id == "shadowrocket" }?.error?.contains("重叠") == true)
+        XCTAssertEqual(rows.first { $0.id == "clash" }?.isCurrent, true)
+    }
+
+    func testPauseBackoffAndAutoSkipsPausedLine() {
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        var state = LinePause()
+        state = PausePolicy.record(failed: true, reason: "评分 0", state: state, now: now)
+        state = PausePolicy.record(failed: true, reason: "评分 0", state: state, now: now)
+        XCTAssertFalse(state.paused)
+        state = PausePolicy.record(failed: true, reason: "评分 0", state: state, now: now)
+        XCTAssertTrue(state.paused)
+        XCTAssertEqual(state.failures, 3)
+        XCTAssertTrue(state.banner.contains("已暂停（3 次失败）"))
+        XCTAssertFalse(PausePolicy.shouldProbe(state: state, now: now.addingTimeInterval(60), force: false))
+        XCTAssertTrue(PausePolicy.shouldProbe(state: state, now: now.addingTimeInterval(60), force: true))
+        XCTAssertTrue(PausePolicy.shouldProbe(state: state, now: now.addingTimeInterval(6 * 60), force: false))
+        let recovered = PausePolicy.record(failed: false, reason: "", state: state, now: now)
+        XCTAssertFalse(recovered.paused)
+
+        let dir = makeTempDir()
+        ClientCatalog.save(ClientCatalog.defaults(vpnCtlPath: ""), to: AppPaths(root: dir).clients)
+        let native = FakeNative()
+        native.view = SystemView(
+            httpEnabled: true,
+            httpHost: "127.0.0.1",
+            httpPort: 7890,
+            listeners: [PortListener(port: 7890, process: "mihomo")],
+            processes: ["mihomo", "极连云"]
+        )
+        let ctl = FakeCtl(fields: [:])
+        let box = Box(now)
+        let engine = Engine(
+            scripts: ctl,
+            prober: FakeProber(),
+            paths: AppPaths(root: dir),
+            clock: { box.now },
+            sites: PortSites(upPort: 7890),
+            native: native
+        )
+        for _ in 0..<3 {
+            engine.noteWake()
+            _ = engine.tick()
+            box.now = box.now.addingTimeInterval(40)
+        }
+        let pause = engine.pauseState(clientID: "jilianyun")
+        XCTAssertTrue(pause.paused, pause.banner)
+        XCTAssertTrue(pause.banner.contains("已暂停（3 次失败）"))
+        XCTAssertTrue(engine.snapshot().lines.first { $0.id == "jilianyun" }?.pauseReason.contains("已暂停（3 次失败）") == true)
+        XCTAssertTrue(ctl.switchCalls().isEmpty)
+        XCTAssertFalse(native.applied.contains { $0.0 == 7892 })
+        engine.unpause(clientID: "jilianyun")
+        XCTAssertFalse(engine.pauseState(clientID: "jilianyun").paused)
+    }
+
+    func testManualNativeSwitchClearsPauseAndForbidDoesNotSetProxy() {
+        let now = Date(timeIntervalSince1970: 2_100_000_000)
+        let dir = makeTempDir()
+        ClientCatalog.save(ClientCatalog.defaults(vpnCtlPath: ""), to: AppPaths(root: dir).clients)
+        let native = FakeNative()
+        native.view = SystemView(
+            httpEnabled: true,
+            httpHost: "127.0.0.1",
+            httpPort: 7890,
+            listeners: [PortListener(port: 7890, process: "mihomo")],
+            processes: ["mihomo", "极连云"]
+        )
+        let ctl = FakeCtl(fields: [:])
+        let box = Box(now)
+        let engine = Engine(
+            scripts: ctl,
+            prober: FakeProber(),
+            paths: AppPaths(root: dir),
+            clock: { box.now },
+            sites: PortSites(upPort: 7890),
+            native: native
+        )
+        for _ in 0..<3 {
+            engine.noteWake()
+            _ = engine.tick()
+            box.now = box.now.addingTimeInterval(40)
+        }
+        let paused = engine.switchLine("jilianyun", source: .auto, reason: nil)
+        XCTAssertEqual(paused.error, "paused")
+        XCTAssertFalse(native.applied.contains { $0.0 == 7892 })
+        let manual = engine.switchLine("shadowrocket", source: .window, reason: nil)
+        XCTAssertTrue(manual.ok, manual.message)
+        XCTAssertEqual(native.applied.map(\.0), [1082])
+        XCTAssertTrue(ctl.switchCalls().isEmpty)
+        XCTAssertFalse(engine.pauseState(clientID: "shadowrocket").paused)
+        native.forbid = true
+        let blocked = engine.switchLine("shadowrocket", source: .menu, reason: nil)
+        XCTAssertFalse(blocked.ok)
+        XCTAssertEqual(native.applied.map(\.0), [1082])
+    }
+
+    func testDisconnectedJilianyunIsNotSelected() {
+        let dir = makeTempDir()
+        ClientCatalog.save(ClientCatalog.defaults(vpnCtlPath: ""), to: AppPaths(root: dir).clients)
+        let native = FakeNative()
+        native.view = SystemView(processes: ["极连云"])
+        let engine = Engine(
+            scripts: FakeCtl(fields: [:]),
+            prober: FakeProber(),
+            paths: AppPaths(root: dir),
+            native: native
+        )
+        let attempt = engine.switchLine("jilianyun", source: .menu, reason: nil)
+        XCTAssertFalse(attempt.ok)
+        XCTAssertTrue(attempt.message.contains("客户端未连接"))
+        XCTAssertTrue(native.applied.isEmpty)
+    }
+
+    func testReadOnlyCLIDoesNotRequireExternalControl() {
+        let dir = makeTempDir()
+        let status = CLIMain.run(["status"], paths: AppPaths(root: dir), env: [:])
+        XCTAssertEqual(status.code, 0, status.body)
+        XCTAssertTrue(status.body.contains("\"switched\":false"))
+        let check = CLIMain.run(["check"], paths: AppPaths(root: dir), env: [:])
+        XCTAssertEqual(check.code, 0, check.body)
+        XCTAssertFalse(check.body.contains("api_disabled"))
+        let secrets = CLIMain.run(["secrets"], paths: AppPaths(root: dir), env: [:])
+        XCTAssertFalse(secrets.body.contains("http"))
+        let blocked = CLIMain.run(["auto", "off"], paths: AppPaths(root: dir), env: [:])
+        XCTAssertTrue(blocked.body.contains("api_disabled"))
+    }
+}
+
+private final class FakeNative: NativeControlling {
+    var view = SystemView()
+    var applied: [(Int, ProxyProtocol)] = []
+    var forbid = false
+
+    func readSystem() -> SystemView { view }
+
+    func setProxy(port: Int, kind: ProxyProtocol) -> CtlResult {
+        if forbid {
+            return CtlResult(code: 126, stdout: "", stderr: "forbidden: activate blocked by HUANXIAN_FORBID_SWITCH\n")
+        }
+        applied.append((port, kind))
+        return CtlResult(code: 0, stdout: "proxy 127.0.0.1:\(port)\n", stderr: "")
+    }
+
+    func openApplication(_ name: String) -> CtlResult {
+        CtlResult(code: 0, stdout: name, stderr: "")
+    }
+}
+
+private final class PortSites: SiteChecking {
+    var upPort: Int
+    init(upPort: Int) { self.upPort = upPort }
+    func check(target: CheckTarget, proxyPort: Int?, proxyProtocol: ProxyProtocol?, timeout: TimeInterval) -> SiteSample {
+        if target.group == .local {
+            return SiteSample(target: target, status: 200, latencyMs: 20, error: nil)
+        }
+        let up = proxyPort == upPort
+        return SiteSample(target: target, status: up ? 204 : 599, latencyMs: up ? 30 : nil, error: up ? nil : "不通")
+    }
+}

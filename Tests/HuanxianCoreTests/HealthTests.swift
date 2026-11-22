@@ -169,6 +169,7 @@ final class HealthTests: XCTestCase {
 final class EngineHealthTests: XCTestCase {
     func testLowScoreSwitchesThroughSharedEngine() {
         let dir = makeTempDir()
+        ClientCatalog.save(scriptPreset(path: "/tmp/test-ctl.sh"), to: AppPaths(root: dir).clients)
         let ctl = FakeCtl(fields: ["ACTIVE": "clash", "HEALTHY": "1", "PROXY": "http://127.0.0.1:7890"])
         let sites = ScriptedSites()
         let box = Box(Date(timeIntervalSince1970: 1_800_000_000))

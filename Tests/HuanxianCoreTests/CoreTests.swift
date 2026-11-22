@@ -35,9 +35,16 @@ final class ParseTests: XCTestCase {
         XCTAssertEqual(defaults.map(\.id), ["shadowrocket", "clash", "jilianyun"])
         XCTAssertEqual(defaults.map(\.proxyPort), [1082, 7890, 7892])
         XCTAssertEqual(defaults.first { $0.id == "clash" }?.apiPort, 9090)
-        XCTAssertEqual(defaults.map(\.mode), [.vpnCtl, .vpnCtl, .vpnCtl])
-        XCTAssertEqual(AdapterPlan.arguments(for: .activate, client: defaults[1]), ["switch", "clash"])
-        XCTAssertEqual(AdapterPlan.arguments(for: .detect, client: defaults[0]), ["detect"])
+        XCTAssertEqual(defaults.map(\.mode), [.native, .native, .native])
+        XCTAssertEqual(defaults.map(\.scriptPath), ["", "", ""])
+        XCTAssertNil(AdapterPlan.arguments(for: .activate, client: defaults[1]))
+        XCTAssertNil(AdapterPlan.arguments(for: .detect, client: defaults[0]))
+        let legacy = ClientSpec(
+            id: "clash", label: "mihomo", proxyPort: 7890, proxyProtocol: .http, apiPort: 9090,
+            enabled: true, order: 1, mode: .vpnCtl, scriptPath: "/tmp/test-ctl.sh"
+        )
+        XCTAssertEqual(AdapterPlan.arguments(for: .activate, client: legacy), ["switch", "clash"])
+        XCTAssertEqual(AdapterPlan.arguments(for: .detect, client: legacy), ["detect"])
         XCTAssertNil(AdapterPlan.arguments(for: .activate, client: ClientSpec(
             id: "clash; rm", label: "坏", proxyPort: 1, proxyProtocol: .http, apiPort: nil,
             enabled: true, order: 0, mode: .vpnCtl, scriptPath: "/tmp/vpn_ctl.sh"
@@ -232,7 +239,7 @@ final class ClientCatalogTests: XCTestCase {
         let url = dir.appendingPathComponent("clients.json")
         let first = ClientCatalog.loadOrCreate(at: url, vpnCtlPath: "/tmp/vpn_ctl.sh")
         XCTAssertEqual(first.map(\.id), ["shadowrocket", "clash", "jilianyun"])
-        XCTAssertEqual(first.map(\.mode), [.vpnCtl, .vpnCtl, .vpnCtl])
+        XCTAssertEqual(first.map(\.mode), [.native, .native, .native])
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("adapters").path))
         var edited = first
@@ -241,7 +248,7 @@ final class ClientCatalogTests: XCTestCase {
         let again = ClientCatalog.load(from: url)
         XCTAssertTrue(again.exists)
         XCTAssertEqual(again.clients[1].label, "自家 mihomo")
-        XCTAssertEqual(again.clients[1].scriptPath, "/tmp/vpn_ctl.sh")
+        XCTAssertEqual(again.clients[1].scriptPath, "")
         XCTAssertEqual(again.clients[1].apiPort, 9090)
         let duplicated = edited + [ClientSpec(
             id: "clash", label: "重复", proxyPort: 1, proxyProtocol: .http, apiPort: nil,
@@ -328,7 +335,7 @@ final class RunnerTests: XCTestCase {
     func testDetectDoesNotPassSwitch() throws {
         let dir = makeTempDir()
         let log = dir.appendingPathComponent("calls")
-        let script = dir.appendingPathComponent("vpn_ctl.sh")
+        let script = dir.appendingPathComponent("ctl.sh")
         let body = """
         #!/bin/sh
         echo "$@" >> \(log.path)
@@ -340,6 +347,9 @@ final class RunnerTests: XCTestCase {
         """
         try body.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        ClientCatalog.save([
+            ClientSpec(id: "shadowrocket", label: "小火箭", proxyPort: 1082, proxyProtocol: .socks, apiPort: nil, enabled: true, order: 0, mode: .vpnCtl, scriptPath: script.path),
+        ], to: AppPaths(root: dir).clients)
         let result = CLIMain.run(["detect"], paths: AppPaths(root: dir), env: ["VPN_CTL": script.path])
         XCTAssertEqual(result.code, 0, result.body)
         XCTAssertTrue(result.body.contains("当前客户端=shadowrocket"))

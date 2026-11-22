@@ -49,7 +49,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sites: ProxySiteChecker(),
             secrets: KeychainSecretStore(),
             subscription: ClashSubscriptionWorker(),
-            login: AccessibilityLoginFiller()
+            login: AccessibilityLoginFiller(),
+            native: DarwinNativeControl()
         )
         windowController = MainWindowController()
         super.init()
@@ -66,6 +67,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         applyHotkey(engine.snapshot().hotkeyEnabled)
         if engine.snapshot().apiEnabled { restartServer() }
         selectionController.onSwitch = { [weak self] id in self?.switchLine(id, source: .window) }
+        selectionController.onUnpause = { [weak self] id in
+            self?.engine.unpause(clientID: id)
+            self?.refreshSelection()
+        }
         selectionController.onRecheck = { [weak self] in self?.refreshSelection() }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
@@ -101,6 +106,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         windowController.onSpeedtest = { [weak self] in self?.speedtest() }
         windowController.onRefresh = { [weak self] in self?.refresh() }
         windowController.onSwitch = { [weak self] id in self?.switchLine(id, source: .window) }
+        windowController.onUnpause = { [weak self] id in
+            self?.engine.unpause(clientID: id)
+            self?.render()
+        }
         windowController.onAuto = { [weak self] on in
             guard let self else { return }
             _ = self.engine.setAuto(on)
@@ -385,11 +394,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let cards = self.engine.scoreboard()
             let progress = self.engine.checkProgress()
             DispatchQueue.main.async {
+                var pauses: [String: String] = [:]
+                for line in snap.lines where line.paused {
+                    pauses[line.id] = line.pauseReason
+                }
                 self.selectionController.render(
                     cards: cards,
                     done: progress.done,
                     total: progress.total,
-                    currentID: snap.active
+                    currentID: snap.active,
+                    pauses: pauses
                 )
             }
         }

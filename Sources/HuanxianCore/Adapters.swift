@@ -10,6 +10,8 @@ public enum AdapterPlan {
     /// Arguments passed to the line's script. vpn_ctl activate is `switch <id>` and does not reimplement switching.
     public static func arguments(for command: ScriptCommand, client: ClientSpec) -> [String]? {
         switch (client.mode, command) {
+        case (.native, _), (.unknown, _):
+            return nil
         case (_, .detect):
             return ["detect"]
         case (.adapter, .activate):
@@ -191,18 +193,40 @@ public enum CatalogDetector {
     public static func detect(
         clients: [ClientSpec],
         scripts: ScriptRunning,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        system: SystemView? = nil,
+        clash: ClashPicture? = nil
     ) -> [LineObservation] {
         var output: [LineObservation] = []
         let enabled = ClientCatalog.enabled(in: clients)
         var vpnGroups: [String: [ClientSpec]] = [:]
         var adapters: [ClientSpec] = []
+        var natives: [ClientSpec] = []
         for client in enabled {
             switch client.mode {
             case .vpnCtl:
                 vpnGroups[client.scriptPath, default: []].append(client)
             case .adapter:
                 adapters.append(client)
+            case .native, .unknown:
+                natives.append(client)
+            }
+        }
+        if let system {
+            output.append(contentsOf: NativeLogic.observe(clients: natives, system: system, clash: clash))
+        } else {
+            for client in natives {
+                output.append(LineObservation(
+                    id: client.id,
+                    running: nil,
+                    isCurrent: false,
+                    healthy: nil,
+                    proxy: "",
+                    ok: false,
+                    exitCode: 1,
+                    output: "",
+                    error: "没有系统快照"
+                ))
             }
         }
         for path in vpnGroups.keys.sorted() {

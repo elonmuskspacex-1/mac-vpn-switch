@@ -5,11 +5,52 @@ public enum ProxyProtocol: String, Codable, Equatable {
     case socks
 }
 
-public enum AdapterMode: String, Codable, Equatable {
+public enum AdapterMode: Equatable {
     /// `<script> detect|activate|deactivate`
     case adapter
-    /// Existing `vpn_ctl.sh`: detect stays detect, activate becomes `switch <id>`.
-    case vpnCtl = "vpn_ctl"
+    /// Legacy `vpn_ctl.sh`. New installs migrate this to native.
+    case vpnCtl
+    /// App reads the system proxy and listening ports, and sets the proxy itself.
+    case native
+    /// Kept so a future mode string does not drop the whole client list.
+    case unknown(String)
+
+    public var rawValue: String {
+        switch self {
+        case .adapter: return "adapter"
+        case .vpnCtl: return "vpn_ctl"
+        case .native: return "native"
+        case .unknown(let value): return value
+        }
+    }
+
+    public var usesScript: Bool {
+        switch self {
+        case .adapter, .vpnCtl: return true
+        case .native, .unknown: return false
+        }
+    }
+
+    public init(raw: String) {
+        switch raw {
+        case "adapter": self = .adapter
+        case "vpn_ctl": self = .vpnCtl
+        case "native": self = .native
+        default: self = .unknown(raw)
+        }
+    }
+}
+
+extension AdapterMode: Codable {
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = AdapterMode(raw: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 public struct ClientSpec: Codable, Equatable {
@@ -78,8 +119,8 @@ public enum ClientCatalog {
                 apiPort: nil,
                 enabled: true,
                 order: 0,
-                mode: .vpnCtl,
-                scriptPath: vpnCtlPath
+                mode: .native,
+                scriptPath: ""
             ),
             ClientSpec(
                 id: "clash",
@@ -89,8 +130,8 @@ public enum ClientCatalog {
                 apiPort: 9090,
                 enabled: true,
                 order: 1,
-                mode: .vpnCtl,
-                scriptPath: vpnCtlPath
+                mode: .native,
+                scriptPath: ""
             ),
             ClientSpec(
                 id: "jilianyun",
@@ -100,16 +141,32 @@ public enum ClientCatalog {
                 apiPort: nil,
                 enabled: true,
                 order: 2,
-                mode: .vpnCtl,
-                scriptPath: vpnCtlPath
+                mode: .native,
+                scriptPath: ""
             ),
         ]
+    }
+
+    /// vpn_ctl.sh entries become native. Custom adapter scripts stay as they are.
+    public static func migrateLegacy(_ clients: [ClientSpec]) -> (clients: [ClientSpec], changed: Bool) {
+        var changed = false
+        let mapped = clients.map { client -> ClientSpec in
+            guard case .vpnCtl = client.mode, client.scriptPath.hasSuffix("vpn_ctl.sh") else { return client }
+            var copy = client
+            copy.mode = .native
+            copy.scriptPath = ""
+            changed = true
+            return copy
+        }
+        return (mapped, changed)
     }
 
     public static func loadOrCreate(at url: URL, vpnCtlPath: String) -> [ClientSpec] {
         let loaded = load(from: url)
         if loaded.exists {
-            return loaded.clients
+            let migrated = migrateLegacy(loaded.clients)
+            if migrated.changed { save(migrated.clients, to: url) }
+            return migrated.clients
         }
         let clients = defaults(vpnCtlPath: vpnCtlPath)
         save(clients, to: url)
@@ -176,7 +233,7 @@ public enum ClientCatalog {
                 return "\(client.label) 的 API 端口无效"
             }
             let path = client.scriptPath.trimmingCharacters(in: .whitespacesAndNewlines)
-            if path.isEmpty || path.contains("\n") || path.contains("\0") {
+            if client.mode.usesScript && (path.isEmpty || path.contains("\n") || path.contains("\0")) {
                 return "\(client.label) 缺少脚本路径"
             }
         }

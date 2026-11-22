@@ -39,7 +39,7 @@ Authorization: Bearer <令牌>
 | `detect` | 汇总全部线路的 detect，只读 |
 | `detect <线路 id>` | 只探测这一条，只读 |
 
-`detect` 之外，App 没开或外部控制没开时：
+外部控制关闭时，`status`、`clients`、`secrets`、`logs`、`metrics`、`analyze`、`check`、`detect` 在本机只读，不会切换，JSON 里 `source` 是 `local`，`switched` 是 false。`switch`、`pin`、`auto`、`refresh-sub`、`relogin` 仍然需要外部控制，并且 App 正在运行。App 没开或外部控制没开时，这些会改状态的命令返回：
 
 ```json
 {"ok":false,"error":"app_not_running","message":"换线没有在运行，或外部控制没有在监听"}
@@ -102,7 +102,7 @@ Authorization: Bearer <令牌>
 | `target_down` | 有一份新鲜测速，而且不可达 |
 | `script_failed` | 脚本已执行但失败。`message` 和日志里有脚本输出 |
 
-`client` 必须是 `clients.json` 里的 id。换线只调用该线路的 `activate`；vpn_ctl 兼容模式会把它映射成 `vpn_ctl.sh switch <id>`，不会另外实现切换。
+`client` 必须是 `clients.json` 里的 id。原生模式由换线设置系统代理到该线路端口；适配脚本仍调用 `activate`；vpn_ctl 兼容模式仍映射成 `vpn_ctl.sh switch <id>`。连续 3 次断或不可达的线路会被暂停，自动切换不会选它。`POST /v1/unpause`，正文 `{"client":"<id>"}`，可以手动取消暂停。手动切换也会清掉这一条的暂停。
 
 冷却默认 90 秒，从最近一次真正执行脚本开始算。不要立刻重试。
 
@@ -114,7 +114,7 @@ Authorization: Bearer <令牌>
 
 `GET /v1/clients`
 
-返回线路列表：id、显示名、端口、`protocol`（http 或 socks）、可选 `apiPort`、`enabled`、`order`、`mode`（`adapter` 或 `vpn_ctl`）、`scriptPath`。
+返回线路列表：id、显示名、端口、`protocol`（http 或 socks）、可选 `apiPort`、`enabled`、`order`、`mode`（`native`、`adapter` 或 `vpn_ctl`）、`scriptPath`。状态里的 `paused` 和 `pauseReason` 表示这条线路是否已暂停。
 
 ## detect one
 

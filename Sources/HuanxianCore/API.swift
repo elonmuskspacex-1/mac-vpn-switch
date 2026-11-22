@@ -20,6 +20,8 @@ public struct LineStatus: Codable, Equatable {
     public var score: Int?
     public var band: String
     public var averageLatencyMs: Int?
+    public var paused: Bool
+    public var pauseReason: String
 
     public init(
         id: String,
@@ -40,7 +42,9 @@ public struct LineStatus: Codable, Equatable {
         scriptError: String = "",
         score: Int? = nil,
         band: String = "",
-        averageLatencyMs: Int? = nil
+        averageLatencyMs: Int? = nil,
+        paused: Bool = false,
+        pauseReason: String = ""
     ) {
         self.id = id
         self.label = label
@@ -61,6 +65,8 @@ public struct LineStatus: Codable, Equatable {
         self.score = score
         self.band = band
         self.averageLatencyMs = averageLatencyMs
+        self.paused = paused
+        self.pauseReason = pauseReason
     }
 }
 
@@ -172,6 +178,12 @@ public enum APIRouter {
             return .json(200, LogEnvelope(ok: true, logs: logs, text: LogText.render(logs)))
         case ("POST", "/v1/check"):
             return .json(200, engine.checkNow())
+        case ("POST", "/v1/unpause"):
+            guard let client = jsonString(request.body, key: "client") else {
+                return .message(400, error: "bad_request", message: "需要 client")
+            }
+            engine.unpause(clientID: client)
+            return .json(200, engine.snapshot())
         case ("POST", "/v1/pin"):
             if jsonBool(request.body, key: "enabled") == false {
                 engine.pin(clientID: nil)

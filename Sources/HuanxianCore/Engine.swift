@@ -11,6 +11,7 @@ public final class Engine {
     private let secrets: SecretStoring
     private let subscription: SubscriptionApplying?
     private let login: LoginFilling?
+    private let native: NativeControlling
     private let lock = NSLock()
     private let op = NSLock()
 
@@ -44,6 +45,8 @@ public final class Engine {
     private var recovering = false
     private var proposals: [Int: String] = [:]
     private var clashProviderName = "default"
+    private var pauses: [String: LinePause] = [:]
+    private var probePausedAnyway = false
 
     public init(
         scripts: ScriptRunning,
@@ -56,7 +59,8 @@ public final class Engine {
         sites: SiteChecking? = nil,
         secrets: SecretStoring? = nil,
         subscription: SubscriptionApplying? = nil,
-        login: LoginFilling? = nil
+        login: LoginFilling? = nil,
+        native: NativeControlling? = nil
     ) {
         self.scripts = scripts
         self.prober = prober
@@ -68,6 +72,7 @@ public final class Engine {
         self.secrets = secrets ?? MemorySecretStore()
         self.subscription = subscription
         self.login = login
+        self.native = native ?? EmptyNative()
         FileStore.ensureDirectory(paths.root)
         let scriptPath = vpnCtlPath ?? CtlPath.resolve(env: self.env, home: NSHomeDirectory())
         self.clients = ClientCatalog.loadOrCreate(at: paths.clients, vpnCtlPath: scriptPath)
@@ -340,7 +345,13 @@ public final class Engine {
     private func detectAllHoldingOp() -> [AppEvent] {
         let rows = withLock { clients }
         let timeout = withLock { config.scriptTimeoutSeconds }
-        let found = CatalogDetector.detect(clients: rows, scripts: scripts, timeout: timeout)
+        let found = CatalogDetector.detect(
+            clients: rows,
+            scripts: scripts,
+            timeout: timeout,
+            system: native.readSystem(),
+            clash: nil
+        )
         return withLock { applyObservations(found) }
     }
 
@@ -428,15 +439,42 @@ public final class Engine {
             return (nil, spec, active)
         }
         if let attempt = prepared.0 { return attempt }
-        guard let spec = prepared.1, let args = AdapterPlan.arguments(for: .activate, client: spec) else {
+        guard let spec = prepared.1 else {
             return withLock {
                 SwitchAttempt(ok: false, error: "unknown_client", message: "未知线路", retryAfterSeconds: nil, log: nil, status: snapshotUnlocked())
             }
         }
+        if source == .auto, withLock({ pauses[client]?.paused == true }) {
+            return withLock {
+                SwitchAttempt(ok: false, error: "paused", message: pauses[client]?.banner ?? "已暂停", retryAfterSeconds: nil, log: nil, status: snapshotUnlocked())
+            }
+        }
+        if source != .auto && source != .detect {
+            withLock { pauses[client] = LinePause() }
+        }
         let why = reason ?? defaultReason(source)
         let timeout = withLock { config.scriptTimeoutSeconds }
         withLock { busy = true }
-        let switched = scripts.run(scriptPath: spec.scriptPath, args: args, timeout: timeout)
+        let switched: CtlResult
+        if spec.mode.usesScript {
+            guard let args = AdapterPlan.arguments(for: .activate, client: spec) else {
+                return withLock {
+                    busy = false
+                    return SwitchAttempt(ok: false, error: "unknown_client", message: "未知线路", retryAfterSeconds: nil, log: nil, status: snapshotUnlocked())
+                }
+            }
+            switched = scripts.run(scriptPath: spec.scriptPath, args: args, timeout: timeout)
+        } else {
+            let system = native.readSystem()
+            if spec.id == "jilianyun", system.listener(port: spec.proxyPort) == nil {
+                switched = CtlResult(code: 1, stdout: "", stderr: "客户端未连接\n")
+            } else if spec.id == "shadowrocket", system.listener(port: spec.proxyPort) == nil {
+                _ = native.openApplication("Shadowrocket")
+                switched = native.setProxy(port: spec.proxyPort, kind: spec.proxyProtocol)
+            } else {
+                switched = native.setProxy(port: spec.proxyPort, kind: spec.proxyProtocol)
+            }
+        }
         let output = DetectMerge.combined(switched)
         if switched.code == 0 {
             _ = detectAllHoldingOp()
@@ -553,6 +591,15 @@ public final class Engine {
                 )
             }
             observations[observation.id] = observation
+            if sites == nil {
+                let hard = Self.hardFailure(observation)
+                pauses[observation.id] = PausePolicy.record(
+                    failed: hard,
+                    reason: observation.error ?? "检测失败",
+                    state: pauses[observation.id] ?? LinePause(),
+                    now: clock()
+                )
+            }
         }
         let summary = currentSummaryUnlocked()
         let healthy = summary.healthy
@@ -707,7 +754,9 @@ public final class Engine {
                 scriptError: scriptError,
                 score: card?.score,
                 band: card?.band ?? "",
-                averageLatencyMs: card?.averageLatencyMs
+                averageLatencyMs: card?.averageLatencyMs,
+                paused: pauses[line.id]?.paused ?? false,
+                pauseReason: pauses[line.id]?.banner ?? ""
             )
         }
         let synthetic = ["HEALTHY": summary.healthy ? "1" : "0"]
@@ -757,11 +806,31 @@ public final class Engine {
     }
 
     public func noteWake() {
-        withLock { forceSiteCheck = true }
+        withLock {
+            forceSiteCheck = true
+            probePausedAnyway = true
+        }
     }
 
     public func noteNetworkChange() {
-        withLock { forceSiteCheck = true }
+        withLock {
+            forceSiteCheck = true
+            probePausedAnyway = true
+        }
+    }
+
+    public func unpause(clientID: String) {
+        withLock { pauses[clientID] = LinePause() }
+    }
+
+    public func pauseState(clientID: String) -> LinePause {
+        withLock { pauses[clientID] ?? LinePause() }
+    }
+
+    private static func hardFailure(_ observation: LineObservation) -> Bool {
+        guard observation.ok else { return true }
+        let text = observation.error ?? ""
+        return text.contains("未连接") || text.contains("没有可用节点") || text.contains("占用")
     }
 
     public func pin(clientID: String?) {
@@ -780,8 +849,9 @@ public final class Engine {
         guard let sites else { return [] }
         let now = clock()
         let force = withLock { () -> Bool in
-            let value = forceSiteCheck
+            let value = forceSiteCheck || probePausedAnyway
             forceSiteCheck = false
+            probePausedAnyway = false
             return value
         }
         let enabled = withLock { ClientCatalog.enabled(in: clients) }
@@ -798,6 +868,8 @@ public final class Engine {
         var jobs: [(ClientSpec, CheckTarget)] = []
         for client in enabled {
             let last = withLock { lastSiteCheck[client.id] }
+            let pause = withLock { pauses[client.id] ?? LinePause() }
+            if !PausePolicy.shouldProbe(state: pause, now: now, force: force) { continue }
             if HealthPolicy.due(
                 isCurrent: client.id == currentID,
                 lastCheck: last,
@@ -843,10 +915,16 @@ public final class Engine {
                 if history.count > 12 { history.removeFirst(history.count - 12) }
                 scoreHistory[id] = history
                 lastSiteCheck[id] = now
+                pauses[id] = PausePolicy.record(
+                    failed: card.score < 60,
+                    reason: card.score < 60 ? "评分 \(card.score)" : "",
+                    state: pauses[id] ?? LinePause(),
+                    now: now
+                )
             }
             let cards = latestCardsUnlocked()
             let current = cards.first { $0.key.clientID == currentID && $0.key.node == nil }
-            let backups = cards.filter { $0.key != current?.key }
+            let backups = cards.filter { $0.key != current?.key && pauses[$0.key.clientID]?.paused != true }
             if let current, let best = ScoreRules.rank(backups).first, current.score + 30 <= best.score {
                 if gapSince == nil { gapSince = now }
             } else {

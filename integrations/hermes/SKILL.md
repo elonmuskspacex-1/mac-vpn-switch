@@ -7,7 +7,7 @@ description: 查询和控制本机「换线」App（小火箭、mihomo、极连�
 
 用户要看当前 VPN 线路、测延迟、换线、查看切换记录，或让你根据延迟做选择时使用。
 
-换线 App 必须已经打开，并且主窗口里的「外部控制」是开的。安装 App 不会自动安装这份技能。
+查状态、线路、订阅是否保存、日志、检测，外部控制关掉也能在本机只读，不会切换。`switch`、`pin`、`auto`、`refresh-sub`、`relogin` 需要换线已经打开，并且主窗口里的「外部控制」是开的。安装 App 不会自动安装这份技能。
 
 ## 命令
 
@@ -36,7 +36,7 @@ description: 查询和控制本机「换线」App（小火箭、mihomo、极连�
 ~/Applications/换线.app/Contents/MacOS/huanxian switch clash
 ```
 
-`switch <id>` 会让换线去调用那条线路自己的脚本（默认三条是 `vpn_ctl.sh switch <id>`）。id 必须已经在换线的线路列表里。不要自己执行 `vpn_ctl.sh switch` 或适配脚本的 `activate`。
+`switch <id>` 会让换线按这条线路的模式切换。默认是原生模式，由换线自己改系统代理，不再调用 `vpn_ctl.sh`。id 必须已经在换线的线路列表里。不要自己执行 `vpn_ctl.sh switch`、`networksetup` 或适配脚本的 `activate`。连续失败 3 次的线路会暂停，自动换线不会再选它。
 
 只读探测一条线路：
 

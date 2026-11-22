@@ -7,6 +7,7 @@ import AppKit
 final class SelectionWindowController: NSObject {
     let window: NSWindow
     var onSwitch: (String) -> Void = { _ in }
+    var onUnpause: (String) -> Void = { _ in }
     var onRecheck: () -> Void = {}
     var onClose: () -> Void = {}
     private let progressLabel = NSTextField(wrappingLabelWithString: "正在准备检测")
@@ -15,6 +16,7 @@ final class SelectionWindowController: NSObject {
     private let onlyUp = NSButton(checkboxWithTitle: "只看可用", target: nil, action: nil)
     private let clientFilter = NSPopUpButton()
     private var cards: [Scorecard] = []
+    private var pauses: [String: String] = [:]
     private var currentID = ""
     private var selectedID = ""
 
@@ -48,8 +50,9 @@ final class SelectionWindowController: NSObject {
         }
     }
 
-    func render(cards: [Scorecard], done: Int, total: Int, currentID: String) {
+    func render(cards: [Scorecard], done: Int, total: Int, currentID: String, pauses: [String: String] = [:]) {
         self.cards = cards
+        self.pauses = pauses
         self.currentID = currentID
         let safeTotal = max(total, 1)
         let remaining = max(0, safeTotal - done)
@@ -130,7 +133,8 @@ final class SelectionWindowController: NSObject {
             let recommended = index == 0 ? "推荐  " : ""
             let current = card.key.clientID == currentID && card.key.node == nil ? "当前  " : ""
             let delay = card.averageLatencyMs.map { "\($0) ms" } ?? "—"
-            let title = NSTextField(labelWithString: "\(index + 1)  \(recommended)\(current)\(card.clientLabel)  \(card.label)  \(card.score) 分 \(card.band)  \(delay)")
+            let paused = pauses[card.key.clientID].map { "  \($0)" } ?? ""
+            let title = NSTextField(labelWithString: "\(index + 1)  \(recommended)\(current)\(card.clientLabel)  \(card.label)  \(card.score) 分 \(card.band)  \(delay)\(paused)")
             let dots = siteDots(card.sites)
             let line = row(title, dots)
             line.identifier = NSUserInterfaceItemIdentifier(card.key.clientID)

@@ -106,7 +106,8 @@ public enum CLIParser {
       huanxian refresh-sub
       huanxian relogin <clash|shadowrocket|jilianyun>
       huanxian detect [线路 id]
-    除 detect 外，这些命令都通过 127.0.0.1 上的本地接口控制正在运行的换线。detect 只读，不改系统代理。
+    外部控制关闭时，status、clients、secrets、logs、metrics、analyze、check、detect 在本机只读，不会切换。
+    switch、pin、auto、refresh-sub、relogin 仍需要打开外部控制，并且换线正在运行。detect 只读，不改系统代理。
     """
 }
 
@@ -137,7 +138,7 @@ public enum CLIMain {
         case .success(.detect(let id)):
             return detect(id: id, paths: paths, env: env, scripts: scripts)
         case .success(let command):
-            return remote(command, paths: paths)
+            return remote(command, paths: paths, env: env)
         }
     }
 
@@ -150,7 +151,12 @@ public enum CLIMain {
         if let id, rows.isEmpty {
             return CLIResult(code: 2, body: jsonError("unknown_client", "线路列表里没有 \(id)"))
         }
-        let found = CatalogDetector.detect(clients: rows, scripts: runner, timeout: timeout)
+        let found = CatalogDetector.detect(
+            clients: rows,
+            scripts: runner,
+            timeout: timeout,
+            system: localSystem(env)
+        )
         let summary = CurrentLine.resolve(observations: Dictionary(uniqueKeysWithValues: found.map { ($0.id, $0) }), clients: rows)
         var text = ""
         for line in found {
@@ -164,9 +170,12 @@ public enum CLIMain {
         return CLIResult(code: failed && found.allSatisfy { !$0.ok } ? 1 : 0, body: text)
     }
 
-    private static func remote(_ command: CLICommand, paths: AppPaths) -> CLIResult {
+    private static func remote(_ command: CLICommand, paths: AppPaths, env: [String: String]) -> CLIResult {
         let config = AppConfig.load(from: paths.config)
         guard config.apiEnabled else {
+            if readOnly(command) {
+                return localRead(command, paths: paths, env: env)
+            }
             return CLIResult(code: 1, body: jsonError("api_disabled", "换线的外部控制没有打开"))
         }
         let token = (try? String(contentsOf: paths.token, encoding: .utf8))?
@@ -224,6 +233,84 @@ public enum CLIMain {
         let ok = (try? JSONSerialization.jsonObject(with: response.1) as? [String: Any])?["ok"] as? Bool ?? false
         let code: Int32 = (response.0 == 200 && ok) ? 0 : 1
         return CLIResult(code: code, body: text)
+    }
+
+    private static func readOnly(_ command: CLICommand) -> Bool {
+        switch command {
+        case .status, .clients, .secrets, .logs, .metrics, .analyze, .check:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func localSystem(_ env: [String: String]) -> SystemView {
+        #if canImport(Darwin)
+        return DarwinNativeControl(env: env).readSystem()
+        #else
+        _ = env
+        return SystemView()
+        #endif
+    }
+
+    private static func localRead(_ command: CLICommand, paths: AppPaths, env: [String: String]) -> CLIResult {
+        let vpn = CtlPath.resolve(env: env, home: NSHomeDirectory())
+        let clients = ClientCatalog.loadOrCreate(at: paths.clients, vpnCtlPath: vpn)
+        switch command {
+        case .status, .check:
+            let found = CatalogDetector.detect(
+                clients: clients,
+                scripts: ProcessScriptRunner(env: env),
+                timeout: AppConfig.load(from: paths.config).scriptTimeoutSeconds,
+                system: localSystem(env)
+            )
+            let summary = CurrentLine.resolve(
+                observations: Dictionary(uniqueKeysWithValues: found.map { ($0.id, $0) }),
+                clients: clients
+            )
+            let lines = found.map { line in
+                [
+                    "id": line.id,
+                    "current": line.isCurrent ? "true" : "false",
+                    "detail": line.error ?? "",
+                ]
+            }
+            let payload: [String: Any] = [
+                "ok": true,
+                "active": summary.id,
+                "source": "local",
+                "switched": false,
+                "lines": lines,
+            ]
+            return CLIResult(code: 0, body: jsonObject(payload))
+        case .clients:
+            let payload: [String: Any] = [
+                "ok": true,
+                "source": "local",
+                "clients": clients.map(\.id),
+            ]
+            return CLIResult(code: 0, body: jsonObject(payload))
+        case .secrets:
+            let payload: [String: Any] = [
+                "ok": true,
+                "source": "local",
+                "items": SecretAccount.clients.map { ["client": $0, "subscription": false, "username": false, "password": false] },
+            ]
+            return CLIResult(code: 0, body: jsonObject(payload))
+        case .logs, .metrics, .analyze:
+            return CLIResult(code: 0, body: jsonObject(["ok": true, "source": "local", "message": "外部控制关闭，这里只确认本机可读"]))
+        default:
+            return CLIResult(code: 1, body: jsonError("api_disabled", "换线的外部控制没有打开"))
+        }
+    }
+
+    private static func jsonObject(_ payload: [String: Any]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+              var text = String(data: data, encoding: .utf8) else {
+            return "{\"ok\":false}\n"
+        }
+        text += "\n"
+        return text
     }
 
     private static func jsonError(_ error: String, _ message: String) -> String {
