@@ -26,6 +26,8 @@ final class PickerCell: NSTableCellView {
     let reasonField = NSTextField(labelWithString: "")
     let delayField = NSTextField(labelWithString: "")
     let restore = NSButton(title: "恢复", target: nil, action: nil)
+    let tunOnButton = NSButton(title: "TUN 开", target: nil, action: nil)
+    let tunOffButton = NSButton(title: "TUN 关", target: nil, action: nil)
     private let header: Bool
 
     init(header: Bool) {
@@ -42,14 +44,20 @@ final class PickerCell: NSTableCellView {
         restore.controlSize = .small
         restore.font = .systemFont(ofSize: 11)
         restore.isHidden = !header
-        let fields: [NSView] = header ? [mark, titleField, reasonField, delayField, restore] : [mark, titleField, reasonField, delayField]
+        for button in [tunOnButton, tunOffButton] {
+            button.bezelStyle = .inline
+            button.controlSize = .mini
+            button.font = .systemFont(ofSize: 10)
+            button.isHidden = !header
+        }
+        let fields: [NSView] = header ? [mark, titleField, reasonField, delayField, tunOnButton, tunOffButton, restore] : [mark, titleField, reasonField, delayField]
         for item in fields {
             item.translatesAutoresizingMaskIntoConstraints = false
             addSubview(item)
         }
         mark.setContentHuggingPriority(.required, for: .horizontal)
         delayField.setContentHuggingPriority(.required, for: .horizontal)
-        let delayTrailing = header ? restore.leadingAnchor : trailingAnchor
+        let delayTrailing = header ? tunOnButton.leadingAnchor : trailingAnchor
         let delayGap: CGFloat = header ? -6 : -10
         NSLayoutConstraint.activate([
             mark.leadingAnchor.constraint(equalTo: leadingAnchor, constant: header ? 8 : 14),
@@ -67,7 +75,13 @@ final class PickerCell: NSTableCellView {
         ])
         if header {
             restore.setContentHuggingPriority(.required, for: .horizontal)
+            tunOnButton.setContentHuggingPriority(.required, for: .horizontal)
+            tunOffButton.setContentHuggingPriority(.required, for: .horizontal)
             NSLayoutConstraint.activate([
+                tunOnButton.trailingAnchor.constraint(equalTo: tunOffButton.leadingAnchor, constant: -4),
+                tunOnButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+                tunOffButton.trailingAnchor.constraint(equalTo: restore.leadingAnchor, constant: -4),
+                tunOffButton.centerYAnchor.constraint(equalTo: centerYAnchor),
                 restore.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
                 restore.centerYAnchor.constraint(equalTo: centerYAnchor),
             ])
@@ -90,6 +104,14 @@ final class PickerCell: NSTableCellView {
             restore.identifier = NSUserInterfaceItemIdentifier(row.clientID)
             restore.target = target
             restore.action = #selector(SelectionWindowController.restore(_:))
+            tunOnButton.isHidden = false
+            tunOffButton.isHidden = false
+            tunOnButton.identifier = NSUserInterfaceItemIdentifier(row.clientID)
+            tunOffButton.identifier = NSUserInterfaceItemIdentifier(row.clientID)
+            tunOnButton.target = target
+            tunOffButton.target = target
+            tunOnButton.action = #selector(SelectionWindowController.turnTunOn(_:))
+            tunOffButton.action = #selector(SelectionWindowController.turnTunOff(_:))
             titleField.textColor = .labelColor
             return
         }
@@ -116,6 +138,7 @@ final class SelectionWindowController: NSObject, NSTableViewDataSource, NSTableV
     let window: NSWindow
     var onActivate: (PickerRow) -> Void = { _ in }
     var onUnpause: (String) -> Void = { _ in }
+    var onTun: (String, Bool) -> Void = { _, _ in }
     var onMeasure: () -> Void = {}
     var onClose: () -> Void = {}
     private let table = NSTableView()
@@ -280,6 +303,16 @@ final class SelectionWindowController: NSObject, NSTableViewDataSource, NSTableV
     @objc func restore(_ sender: NSButton) {
         guard let id = sender.identifier?.rawValue, !id.isEmpty else { return }
         onUnpause(id)
+    }
+
+    @objc func turnTunOn(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue, !id.isEmpty else { return }
+        onTun(id, true)
+    }
+
+    @objc func turnTunOff(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue, !id.isEmpty else { return }
+        onTun(id, false)
     }
 }
 

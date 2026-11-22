@@ -56,6 +56,7 @@ public struct PickerRow: Equatable {
     public var tone: DelayTone
     public var tooltip: String
     public var port: Int
+    public var tunOn: Bool
 
     public init(
         kind: Kind,
@@ -70,7 +71,8 @@ public struct PickerRow: Equatable {
         delayText: String,
         tone: DelayTone,
         tooltip: String,
-        port: Int = 0
+        port: Int = 0,
+        tunOn: Bool = false
     ) {
         self.kind = kind
         self.clientID = clientID
@@ -85,6 +87,7 @@ public struct PickerRow: Equatable {
         self.tone = tone
         self.tooltip = tooltip
         self.port = port
+        self.tunOn = tunOn
     }
 }
 
@@ -155,9 +158,10 @@ public enum NodePicker {
                 switchable: false,
                 reason: "",
                 paused: line.paused,
-                delayText: "",
+                delayText: line.tunOn ? "TUN 开" : "TUN 关",
                 tone: .unset,
-                tooltip: tip
+                tooltip: [tip, line.tunDetail].filter { !$0.isEmpty }.joined(separator: "\n"),
+                tunOn: line.tunOn
             ))
             let nodes = ordered(nodesByClient[line.id] ?? [], offline: offline)
             if nodes.isEmpty {

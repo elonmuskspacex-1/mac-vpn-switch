@@ -22,6 +22,8 @@ public struct LineStatus: Codable, Equatable {
     public var averageLatencyMs: Int?
     public var paused: Bool
     public var pauseReason: String
+    public var tunOn: Bool
+    public var tunDetail: String
 
     public init(
         id: String,
@@ -44,7 +46,9 @@ public struct LineStatus: Codable, Equatable {
         band: String = "",
         averageLatencyMs: Int? = nil,
         paused: Bool = false,
-        pauseReason: String = ""
+        pauseReason: String = "",
+        tunOn: Bool = false,
+        tunDetail: String = ""
     ) {
         self.id = id
         self.label = label
@@ -67,6 +71,8 @@ public struct LineStatus: Codable, Equatable {
         self.averageLatencyMs = averageLatencyMs
         self.paused = paused
         self.pauseReason = pauseReason
+        self.tunOn = tunOn
+        self.tunDetail = tunDetail
     }
 }
 
@@ -79,6 +85,7 @@ public struct AppSnapshot: Codable, Equatable {
     public var proxy: String
     public var busy: Bool
     public var autoSwitch: Bool
+    public var autoTun: Bool
     public var apiEnabled: Bool
     public var apiPort: Int
     public var apiMessage: String
@@ -254,6 +261,21 @@ public enum APIRouter {
                 return .json(200, ImportPreviewEnvelope(ok: true, preview: preview, message: "确认后才会写入或打开客户端"))
             }
             return .json(200, SharedSubscriptionEnvelope(ok: true, items: engine.sharedSubscriptions(), message: engine.confirmSharedImport(id: id, home: NSHomeDirectory())))
+        case ("GET", "/v1/tun"):
+            return .json(200, PlainMessage(ok: true, message: engine.tunStatus(clientID: request.query["client"])))
+        case ("POST", "/v1/tun"):
+            guard let client = jsonString(request.body, key: "client"),
+                  let enabled = jsonBool(request.body, key: "enabled") else {
+                return .message(400, error: "bad_request", message: "需要 client 和 enabled")
+            }
+            let message = engine.setTun(clientID: client, enabled: enabled)
+            let ok = message != "禁止切换" && !message.hasPrefix("未知")
+            return .json(200, PlainMessage(ok: ok, message: message))
+        case ("POST", "/v1/tun/auto"):
+            guard let enabled = jsonBool(request.body, key: "enabled") else {
+                return .message(400, error: "bad_request", message: "需要 enabled")
+            }
+            return .json(200, PlainMessage(ok: true, message: engine.setAutoTun(enabled)))
         case ("POST", "/v1/secrets/refresh"):
             return .json(200, PlainMessage(ok: true, message: engine.refreshSavedSubscriptions()))
         case ("POST", "/v1/secrets/relogin"):

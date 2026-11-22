@@ -68,6 +68,7 @@ final class ParseTests: XCTestCase {
     func testDefaultsAreOff() {
         XCTAssertTrue(AppConfig.default.autoSwitchEnabled)
         XCTAssertFalse(AppConfig.default.apiEnabled)
+        XCTAssertFalse(AppConfig.default.autoTunEnabled)
         XCTAssertFalse(AppConfig.default.externalAIEnabled)
         XCTAssertFalse(AppConfig.default.launchAtLogin)
         XCTAssertEqual(AppConfig.default.apiPort, 12721)

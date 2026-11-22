@@ -15,6 +15,9 @@ public enum CLICommand: Equatable {
     case refreshSubscription
     case relogin(String)
     case detect(String?)
+    case tunStatus(String?)
+    case tunSet(String, Bool)
+    case tunAuto(Bool)
     case help
 }
 
@@ -85,6 +88,8 @@ public enum CLIParser {
                 return .failure(CLIParseError(message: "用法：detect [线路 id]，只读，不改系统代理"))
             }
             return .success(.detect(args[1]))
+        case "tun":
+            return parseTun(Array(args.dropFirst()))
         default:
             return .failure(CLIParseError(message: usage))
         }
@@ -106,9 +111,40 @@ public enum CLIParser {
       huanxian refresh-sub
       huanxian relogin <clash|shadowrocket|jilianyun>
       huanxian detect [线路 id]
-    外部控制关闭时，status、clients、secrets、logs、metrics、analyze、check、detect 在本机只读，不会切换。
-    switch、pin、auto、refresh-sub、relogin 仍需要打开外部控制，并且换线正在运行。detect 只读，不改系统代理。
+      huanxian tun status [线路 id]
+      huanxian tun on|off <线路 id>
+      huanxian tun auto on|off
+    外部控制关闭时，status、clients、secrets、logs、metrics、analyze、check、detect、tun status 在本机只读，不会切换。
+    switch、pin、auto、refresh-sub、relogin、tun on、tun off、tun auto 仍需要打开外部控制，并且换线正在运行。detect 只读，不改系统代理。
     """
+}
+
+extension CLIParser {
+    static func parseTun(_ args: [String]) -> Result<CLICommand, CLIParseError> {
+        guard let first = args.first else {
+            return .failure(CLIParseError(message: "用法：tun status [线路 id] | tun on|off <线路 id> | tun auto on|off"))
+        }
+        switch first {
+        case "status":
+            if args.count == 1 { return .success(.tunStatus(nil)) }
+            guard args.count == 2, ClientID.isSafe(args[1]) else {
+                return .failure(CLIParseError(message: "用法：tun status [线路 id]"))
+            }
+            return .success(.tunStatus(args[1]))
+        case "on", "off":
+            guard args.count == 2, ClientID.isSafe(args[1]) else {
+                return .failure(CLIParseError(message: "用法：tun on|off <线路 id>"))
+            }
+            return .success(.tunSet(args[1], first == "on"))
+        case "auto":
+            guard args.count == 2, args[1] == "on" || args[1] == "off" else {
+                return .failure(CLIParseError(message: "用法：tun auto on|off"))
+            }
+            return .success(.tunAuto(args[1] == "on"))
+        default:
+            return .failure(CLIParseError(message: "用法：tun status [线路 id] | tun on|off <线路 id> | tun auto on|off"))
+        }
+    }
 }
 
 public struct CLIResult: Equatable {
@@ -218,6 +254,16 @@ public enum CLIMain {
             response = call("POST", "/v1/secrets/refresh", Data())
         case .relogin(let client):
             response = call("POST", "/v1/secrets/relogin", Data("{\"client\":\"\(client)\"}".utf8))
+        case .tunStatus(let client):
+            if let client {
+                response = call("GET", "/v1/tun?client=\(client)", nil)
+            } else {
+                response = call("GET", "/v1/tun", nil)
+            }
+        case .tunSet(let client, let enabled):
+            response = call("POST", "/v1/tun", Data("{\"client\":\"\(client)\",\"enabled\":\(enabled)}".utf8))
+        case .tunAuto(let enabled):
+            response = call("POST", "/v1/tun/auto", Data("{\"enabled\":\(enabled)}".utf8))
         case .logs:
             response = call("GET", "/v1/logs?limit=100", nil)
         case .auto(let enabled):
@@ -241,7 +287,7 @@ public enum CLIMain {
 
     private static func readOnly(_ command: CLICommand) -> Bool {
         switch command {
-        case .status, .clients, .secrets, .logs, .metrics, .analyze, .check:
+        case .status, .clients, .secrets, .logs, .metrics, .analyze, .check, .tunStatus:
             return true
         default:
             return false
@@ -314,6 +360,21 @@ public enum CLIMain {
             return CLIResult(code: 0, body: jsonObject(payload))
         case .logs, .metrics, .analyze:
             return CLIResult(code: 0, body: jsonObject(["ok": true, "source": "local", "message": "外部控制关闭，这里只确认本机可读"]))
+        case .tunStatus(let id):
+            let owner = TunSighting.owner(system: localSystem(env, override: system))
+            var lines = ["自动 TUN 关", "source=local"]
+            let shown = id == nil ? clients : clients.filter { $0.id == id }
+            if let id, shown.isEmpty {
+                return CLIResult(code: 2, body: jsonError("unknown_client", "线路列表里没有 \(id)"))
+            }
+            for client in shown {
+                let on = owner?.clientID == client.id
+                lines.append("\(client.id) TUN \(on ? "开" : "关")")
+            }
+            if let owner, id == nil || owner.clientID == id {
+                lines.append(owner.detail)
+            }
+            return CLIResult(code: 0, body: lines.joined(separator: "\n") + "\n")
         default:
             return CLIResult(code: 1, body: jsonError("api_disabled", "换线的外部控制没有打开"))
         }

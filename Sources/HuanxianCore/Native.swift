@@ -667,6 +667,7 @@ public protocol ClashPicturing: AnyObject {
     func pictureUnix(path: String, secret: String?) -> ClashPicture
     func selectNode(port: Int, unixPath: String, secret: String?, group: String, node: String) -> CtlResult
     func nodeDelay(port: Int, unixPath: String, secret: String?, node: String) -> (milliseconds: Int?, timedOut: Bool)
+    func setTun(port: Int, unixPath: String, secret: String?, enabled: Bool) -> CtlResult
 }
 
 public enum MihomoConfigText {

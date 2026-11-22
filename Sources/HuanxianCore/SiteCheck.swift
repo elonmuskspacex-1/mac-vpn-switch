@@ -196,6 +196,39 @@ extension ClashAPIController: ClashPicturing {
         return ClashDelayJSON.read(body: loaded.body, status: loaded.status)
     }
 
+    public func setTun(port: Int, unixPath: String, secret: String?, enabled: Bool) -> CtlResult {
+        if forbidSwitch {
+            return CtlResult(code: 126, stdout: "", stderr: "forbidden: activate blocked by HUANXIAN_FORBID_SWITCH\n")
+        }
+        let payload = TunConfigJSON.patchBody(enabled: enabled)
+        let saved: (status: Int, body: String)
+        if port > 0 {
+            let response = request(port: port, path: "/configs", method: "PATCH", secret: secret, body: payload, timeout: 6)
+            let body = response.data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            saved = (response.status, body)
+        } else if !unixPath.isEmpty {
+            saved = UnixControl.patch(socketPath: unixPath, path: "/configs", secret: secret, body: payload)
+        } else {
+            return CtlResult(code: 1, stdout: "", stderr: "没有控制器\n")
+        }
+        guard (200...299).contains(saved.status) else {
+            return CtlResult(code: 1, stdout: "", stderr: "TUN 开关失败\n")
+        }
+        let confirmed: Bool?
+        if port > 0 {
+            let read = request(port: port, path: "/configs", method: "GET", secret: secret, body: nil, timeout: 4)
+            let body = read.data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            confirmed = TunConfigJSON.enabled(in: body)
+        } else {
+            let read = UnixControl.get(socketPath: unixPath, path: "/configs", secret: secret)
+            confirmed = TunConfigJSON.enabled(in: read.body)
+        }
+        guard confirmed == enabled else {
+            return CtlResult(code: 1, stdout: "", stderr: "TUN 读回和设置不一致\n")
+        }
+        return CtlResult(code: 0, stdout: enabled ? "tun on\n" : "tun off\n", stderr: "")
+    }
+
     private static func encode(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? value
     }
@@ -208,6 +241,10 @@ enum UnixControl {
 
     static func put(socketPath: String, path: String, secret: String?, body: Data) -> (status: Int, body: String) {
         exchange(socketPath: socketPath, method: "PUT", path: path, secret: secret, body: body)
+    }
+
+    static func patch(socketPath: String, path: String, secret: String?, body: Data) -> (status: Int, body: String) {
+        exchange(socketPath: socketPath, method: "PATCH", path: path, secret: secret, body: body)
     }
 
     private static func exchange(socketPath: String, method: String, path: String, secret: String?, body: Data) -> (status: Int, body: String) {

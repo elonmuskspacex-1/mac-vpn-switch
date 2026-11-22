@@ -54,6 +54,8 @@ public struct AppConfig: Codable, Equatable {
     public var probeTargetPort: Int
     public var probePath: String
     public var scriptTimeoutSeconds: Double
+    public var autoTunEnabled: Bool
+    public var tunWatchHosts: [String]
 
     public static let `default` = AppConfig(
         autoSwitchEnabled: true,
@@ -73,7 +75,9 @@ public struct AppConfig: Codable, Equatable {
         probeTargetHost: "www.gstatic.com",
         probeTargetPort: 80,
         probePath: "/generate_204",
-        scriptTimeoutSeconds: 12
+        scriptTimeoutSeconds: 12,
+        autoTunEnabled: false,
+        tunWatchHosts: []
     )
 
     public static func load(from url: URL) -> AppConfig {
@@ -99,6 +103,8 @@ public struct AppConfig: Codable, Equatable {
         if let value = partial.probeTargetPort { config.probeTargetPort = value }
         if let value = partial.probePath { config.probePath = value }
         if let value = partial.scriptTimeoutSeconds { config.scriptTimeoutSeconds = value }
+        if let value = partial.autoTunEnabled { config.autoTunEnabled = value }
+        if let value = partial.tunWatchHosts { config.tunWatchHosts = value }
         config.clamp()
         return config
     }
@@ -144,6 +150,8 @@ private struct Partial: Codable {
     var probeTargetPort: Int?
     var probePath: String?
     var scriptTimeoutSeconds: Double?
+    var autoTunEnabled: Bool?
+    var tunWatchHosts: [String]?
 }
 
 struct RuntimeState: Codable, Equatable {

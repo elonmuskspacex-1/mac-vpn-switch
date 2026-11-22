@@ -320,6 +320,11 @@ private final class RecordingClash: ClashPicturing {
         return (nil, true)
     }
 
+    func setTun(port: Int, unixPath: String, secret: String?, enabled: Bool) -> CtlResult {
+        _ = (port, unixPath, secret, enabled)
+        return CtlResult(code: 126, stdout: "", stderr: "forbidden: activate blocked by HUANXIAN_FORBID_SWITCH\n")
+    }
+
     func selectNode(port: Int, unixPath: String, secret: String?, group: String, node: String) -> CtlResult {
         _ = (port, unixPath, secret, group, node)
         return CtlResult(code: 126, stdout: "", stderr: "forbidden: activate blocked by HUANXIAN_FORBID_SWITCH\n")

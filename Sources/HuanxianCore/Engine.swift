@@ -16,6 +16,7 @@ public final class Engine {
     private let links: LinkOpening?
     private let clashPictures: ClashPicturing?
     private let portClassifier: PortClassifying?
+    private let tunActor: TunActing?
     private let lock = NSLock()
     private let op = NSLock()
 
@@ -55,6 +56,9 @@ public final class Engine {
     private var endpoints: [MihomoEndpoint] = []
     private var controllerPictures: [String: ClashPicture] = [:]
     private var delayMemory: [String: StoredDelay] = [:]
+    private var lastTunOwner: TunOwner?
+    private var tunNotes: [String: String] = [:]
+    private var watchDown: [String: Bool] = [:]
 
     public init(
         scripts: ScriptRunning,
@@ -72,7 +76,8 @@ public final class Engine {
         fetcher: SubscriptionFetching? = nil,
         links: LinkOpening? = nil,
         clashPictures: ClashPicturing? = nil,
-        portClassifier: PortClassifying? = nil
+        portClassifier: PortClassifying? = nil,
+        tunActor: TunActing? = nil
     ) {
         self.scripts = scripts
         self.prober = prober
@@ -89,6 +94,7 @@ public final class Engine {
         self.links = links
         self.clashPictures = clashPictures
         self.portClassifier = portClassifier
+        self.tunActor = tunActor
         FileStore.ensureDirectory(paths.root)
         let scriptPath = vpnCtlPath ?? CtlPath.resolve(env: self.env, home: NSHomeDirectory())
         self.clients = ClientCatalog.loadOrCreate(at: paths.clients, vpnCtlPath: scriptPath)
@@ -185,6 +191,152 @@ public final class Engine {
             config.autoSwitchEnabled = enabled
             saveConfigUnlocked()
             return snapshotUnlocked()
+        }
+    }
+
+    @discardableResult
+    public func setAutoTun(_ enabled: Bool) -> String {
+        withLock {
+            config.autoTunEnabled = enabled
+            saveConfigUnlocked()
+        }
+        if enabled {
+            return applyAutoTun()
+        }
+        return "自动 TUN 已关闭，切换线路时不改 TUN"
+    }
+
+    public func setTunWatchHosts(_ hosts: [String]) {
+        withLock {
+            config.tunWatchHosts = hosts
+            saveConfigUnlocked()
+        }
+    }
+
+    public func noteTunWatch(clientID: String, down: Bool) {
+        withLock { watchDown[clientID] = down }
+    }
+
+    public func tunStatus(clientID: String? = nil) -> String {
+        let snap = snapshot()
+        let rows = snap.lines.filter { clientID == nil || $0.id == clientID }
+        if let clientID, rows.isEmpty { return "线路列表里没有 \(clientID)" }
+        var lines = rows.map { line in
+            let state = line.tunOn ? "开" : "关"
+            let extra = line.tunDetail.isEmpty ? "" : " \(line.tunDetail)"
+            return "\(line.id) TUN \(state)\(extra)"
+        }
+        lines.insert(snap.autoTun ? "自动 TUN 开" : "自动 TUN 关", at: 0)
+        return lines.joined(separator: "\n")
+    }
+
+    /// Manual on/off. Returns before any controller or accessibility request when switching is forbidden.
+    public func setTun(clientID: String, enabled: Bool) -> String {
+        if env["HUANXIAN_FORBID_SWITCH"] == "1" {
+            return "禁止切换"
+        }
+        guard withLock({ clients.contains { $0.id == clientID } }) else { return "未知线路" }
+        let system = native.readSystem()
+        withLock { lastTunOwner = TunSighting.owner(system: system) }
+        if enabled {
+            let owner = withLock { lastTunOwner }
+            if let message = TunPlan.conflict(enabling: clientID, owner: owner, canDisable: { self.canDisable($0) }) {
+                withLock { tunNotes[clientID] = message }
+                return message
+            }
+            let already = controllableOn(owner: owner)
+            for step in TunPlan.steps(enabling: clientID, controllableOn: already) {
+                let message = applyTunStep(clientID: step.clientID, enabled: step.enable)
+                if !step.enable && message.contains("失败") { return message }
+                if step.enable { return message }
+            }
+        }
+        return applyTunStep(clientID: clientID, enabled: false)
+    }
+
+    /// Does nothing while the global switch is off, including after a line change.
+    public func applyAutoTun() -> String {
+        let auto = withLock { config.autoTunEnabled }
+        guard auto else { return "自动 TUN 关着，不改" }
+        if env["HUANXIAN_FORBID_SWITCH"] == "1" {
+            return "禁止切换"
+        }
+        let current = withLock { currentSummaryUnlocked().id }
+        guard !current.isEmpty else { return "没有当前线路" }
+        let reachable = withLock { probes[current]?.reachable }
+        let watched = withLock { watchDown[current] == true }
+        let system = native.readSystem()
+        let kernel = kernelUp(clientID: current, system: system)
+        guard let decision = TunPolicy.decision(
+            autoEnabled: true,
+            isCurrent: true,
+            proxyReachable: reachable,
+            kernelUp: kernel,
+            watchedDown: watched
+        ) else {
+            return "自动 TUN 关着，不改"
+        }
+        withLock { lastTunOwner = TunSighting.owner(system: system) }
+        if decision.enable {
+            let message = setTun(clientID: current, enabled: true)
+            return decision.reason + "。" + message
+        }
+        let owner = withLock { lastTunOwner }
+        if let owner, canDisable(owner.clientID) {
+            let message = setTun(clientID: owner.clientID, enabled: false)
+            return decision.reason + "。" + message
+        }
+        return decision.reason
+    }
+
+    private func canDisable(_ clientID: String) -> Bool {
+        switch capability(clientID) {
+        case .manual: return false
+        case .patch, .accessibility: return tunActor != nil
+        }
+    }
+
+    private func controllableOn(owner: TunOwner?) -> [String] {
+        guard let owner, canDisable(owner.clientID) else { return [] }
+        return [owner.clientID]
+    }
+
+    private func capability(_ clientID: String) -> TunCapability {
+        let endpoint = withLock { endpoints.first { $0.clientID == clientID } }
+        let hasController = (endpoint?.controllerPort ?? 0) > 0 || !(endpoint?.controllerSocket ?? "").isEmpty
+        let hasSecret = !(endpoint?.secret ?? "").isEmpty
+        return TunRoute.capability(clientID: clientID, hasController: hasController, hasSecret: hasSecret)
+    }
+
+    private func kernelUp(clientID: String, system: SystemView) -> Bool {
+        let endpoint = withLock { endpoints.first { $0.clientID == clientID } }
+        let port = (endpoint?.mixedPort ?? 0) > 0 ? (endpoint?.mixedPort ?? 0) : (withLock { clients.first { $0.id == clientID }?.proxyPort } ?? 0)
+        return port > 0 && system.listener(port: port) != nil
+    }
+
+    private func applyTunStep(clientID: String, enabled: Bool) -> String {
+        switch capability(clientID) {
+        case .manual(let text):
+            withLock { tunNotes[clientID] = text }
+            return text
+        case .patch:
+            guard let tunActor else { return "当前环境不能开关 TUN" }
+            guard let endpoint = withLock({ endpoints.first { $0.clientID == clientID } }) else {
+                return "没有控制器"
+            }
+            let message = tunActor.patch(endpoint: endpoint, enabled: enabled)
+            let note = enabled ? message + "。" + TunRoute.authorizationHint : message
+            withLock { tunNotes[clientID] = note }
+            return note
+        case .accessibility:
+            guard let tunActor else {
+                let text = "请在 SwiftGate 里手动开 TUN 模式"
+                withLock { tunNotes[clientID] = text }
+                return text
+            }
+            let message = tunActor.toggleAccessibility(clientID: clientID, enabled: enabled)
+            withLock { tunNotes[clientID] = message }
+            return message
         }
     }
 
@@ -369,6 +521,9 @@ public final class Engine {
             events.append(contentsOf: autoHoldingOp())
         }
         events.append(contentsOf: collectAnomalies())
+        if withLock({ config.autoTunEnabled }) {
+            _ = applyAutoTun()
+        }
         return (withLock { snapshotUnlocked() }, events)
     }
 
@@ -376,6 +531,7 @@ public final class Engine {
         let rows = withLock { clients }
         let timeout = withLock { config.scriptTimeoutSeconds }
         let system = native.readSystem()
+        withLock { lastTunOwner = TunSighting.owner(system: system) }
         let configs = readableConfigs(system)
         let records = system.records.isEmpty
             ? system.commandLines.map { ProcessRecord(pid: 0, name: "", command: $0) }
@@ -760,6 +916,9 @@ public final class Engine {
         let output = DetectMerge.combined(switched)
         if switched.code == 0 {
             _ = detectAllHoldingOp()
+            if withLock({ config.autoTunEnabled }) {
+                _ = applyAutoTun()
+            }
         }
         return withLock {
             busy = false
@@ -1038,7 +1197,9 @@ public final class Engine {
                 band: card?.band ?? "",
                 averageLatencyMs: card?.averageLatencyMs,
                 paused: pauses[line.id]?.paused ?? false,
-                pauseReason: pauses[line.id]?.banner ?? ""
+                pauseReason: pauses[line.id]?.banner ?? "",
+                tunOn: lastTunOwner?.clientID == line.id,
+                tunDetail: tunNotes[line.id] ?? (lastTunOwner?.clientID == line.id ? (lastTunOwner?.detail ?? "") : "")
             )
         }
         let synthetic = ["HEALTHY": summary.healthy ? "1" : "0"]
@@ -1051,6 +1212,7 @@ public final class Engine {
             proxy: summary.proxy,
             busy: busy,
             autoSwitch: config.autoSwitchEnabled,
+            autoTun: config.autoTunEnabled,
             apiEnabled: config.apiEnabled,
             apiPort: config.apiPort,
             apiMessage: apiMessage,

@@ -43,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             targetPort: config.probeTargetPort,
             path: config.probePath
         )
+        let clash = ClashAPIController()
         engine = Engine(
             scripts: runner,
             prober: prober,
@@ -54,8 +55,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             native: DarwinNativeControl(),
             fetcher: DirectSubscriptionFetcher(),
             links: WorkspaceLinkOpener(),
-            clashPictures: ClashAPIController(),
-            portClassifier: LoopbackPortClassifier()
+            clashPictures: clash,
+            portClassifier: LoopbackPortClassifier(),
+            tunActor: AppTunActor(clash: clash)
         )
         windowController = MainWindowController()
         super.init()
@@ -122,6 +124,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             _ = self.engine.setAuto(on)
             self.render()
+        }
+        windowController.onAutoTun = { [weak self] on in
+            guard let self else { return }
+            _ = self.engine.setAutoTun(on)
+            self.render()
+        }
+        windowController.onTun = { [weak self] id, enabled in
+            guard let self else { return }
+            _ = self.engine.setTun(clientID: id, enabled: enabled)
+            self.render()
+        }
+        selectionController.onTun = { [weak self] id, enabled in
+            guard let self else { return }
+            _ = self.engine.setTun(clientID: id, enabled: enabled)
+            self.render()
+            if self.selectionController.window.isVisible {
+                self.paintPicker(measuring: false, done: 0, total: 0)
+            }
         }
         windowController.onLaunch = { [weak self] on in self?.setLaunch(on) }
         windowController.onHotkey = { [weak self] on in
