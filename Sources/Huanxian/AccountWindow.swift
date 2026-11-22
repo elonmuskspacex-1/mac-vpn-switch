@@ -13,6 +13,12 @@ final class AccountWindowController: NSObject {
     var onRefresh: () -> String = { "" }
     var onRelogin: () -> String = { "" }
     var loadDisplay: () -> [SecretDisplay] = { [] }
+    var loadShared: () -> [SharedSubscriptionPublic] = { [] }
+    var onSaveShared: (String?, String, String, [String]) -> String? = { _, _, _, _ in nil }
+    var onDeleteShared: (String) -> String? = { _ in nil }
+    var onInspect: (String) -> String = { _ in "" }
+    var onPreview: (String) -> ImportPreview? = { _ in nil }
+    var onConfirmImport: (String) -> String = { _ in "" }
     private let rows = NSStackView()
     private let note = NSTextField(wrappingLabelWithString: "")
     private var proposals: [SubscriptionProposal] = []
@@ -57,6 +63,7 @@ final class AccountWindowController: NSObject {
             view.removeFromSuperview()
         }
         rows.addArrangedSubview(NSTextField(wrappingLabelWithString: "订阅和密码只写入系统钥匙串（com.huanxian.app）。这里只显示是否已保存和遮罩，不会把全文放进配置、日志或本机接口。"))
+        rows.addArrangedSubview(sharedSection())
         for item in loadDisplay() {
             rows.addArrangedSubview(block(item))
         }
@@ -68,6 +75,131 @@ final class AccountWindowController: NSObject {
         relogin.bezelStyle = .rounded
         rows.addArrangedSubview(row(discover, refresh, relogin))
         rows.addArrangedSubview(note)
+    }
+
+    private func sharedSection() -> NSView {
+        let title = NSTextField(labelWithString: "通用订阅")
+        title.font = NSFont.boldSystemFont(ofSize: 14)
+        let hint = NSTextField(wrappingLabelWithString: "一条订阅可以同时给 mihomo 和小火箭。拉取时不走系统代理。导入前会先确认。mihomo 会先备份配置，并把订阅下载设为直连。")
+        hint.preferredMaxLayoutWidth = 580
+        let name = NSTextField(string: "")
+        name.placeholderString = "名称"
+        name.identifier = NSUserInterfaceItemIdentifier("shared-new-name")
+        let url = NSTextField(string: "")
+        url.placeholderString = "订阅链接"
+        url.identifier = NSUserInterfaceItemIdentifier("shared-new-url")
+        let clash = NSButton(checkboxWithTitle: "mihomo", target: nil, action: nil)
+        clash.identifier = NSUserInterfaceItemIdentifier("shared-new-clash")
+        clash.state = .on
+        let rocket = NSButton(checkboxWithTitle: "小火箭", target: nil, action: nil)
+        rocket.identifier = NSUserInterfaceItemIdentifier("shared-new-rocket")
+        rocket.state = .on
+        let save = NSButton(title: "保存通用订阅", target: self, action: #selector(saveSharedNew))
+        save.bezelStyle = .rounded
+        let box = NSStackView()
+        box.orientation = .vertical
+        box.alignment = .leading
+        box.spacing = 4
+        box.addArrangedSubview(title)
+        box.addArrangedSubview(hint)
+        box.addArrangedSubview(row(name, url, save))
+        box.addArrangedSubview(row(clash, rocket))
+        for item in loadShared() {
+            box.addArrangedSubview(sharedRow(item))
+        }
+        return box
+    }
+
+    private func sharedRow(_ item: SharedSubscriptionPublic) -> NSView {
+        let title = NSTextField(labelWithString: "\(item.label)  \(item.mask)  \(item.nodes) 个节点  \(item.remaining)  \(item.expire)")
+        let clash = NSButton(checkboxWithTitle: "mihomo", target: nil, action: nil)
+        clash.identifier = NSUserInterfaceItemIdentifier("shared-\(item.id)-clash")
+        clash.state = item.clients.contains("clash") ? .on : .off
+        let rocket = NSButton(checkboxWithTitle: "小火箭", target: nil, action: nil)
+        rocket.identifier = NSUserInterfaceItemIdentifier("shared-\(item.id)-rocket")
+        rocket.state = item.clients.contains("shadowrocket") ? .on : .off
+        let url = NSTextField(string: "")
+        url.placeholderString = "留空则不更换链接"
+        url.identifier = NSUserInterfaceItemIdentifier("shared-\(item.id)-url")
+        let save = NSButton(title: "保存分配", target: self, action: #selector(saveSharedExisting(_:)))
+        save.identifier = NSUserInterfaceItemIdentifier(item.id)
+        save.bezelStyle = .rounded
+        let inspect = NSButton(title: "查看流量", target: self, action: #selector(inspectShared(_:)))
+        inspect.identifier = NSUserInterfaceItemIdentifier(item.id)
+        inspect.bezelStyle = .rounded
+        let bring = NSButton(title: "导入", target: self, action: #selector(importShared(_:)))
+        bring.identifier = NSUserInterfaceItemIdentifier(item.id)
+        bring.bezelStyle = .rounded
+        let remove = NSButton(title: "删除", target: self, action: #selector(deleteShared(_:)))
+        remove.identifier = NSUserInterfaceItemIdentifier(item.id)
+        remove.bezelStyle = .rounded
+        let box = NSStackView(views: [title, row(clash, rocket, url), row(save, inspect, bring, remove)])
+        box.orientation = .vertical
+        box.alignment = .leading
+        box.spacing = 4
+        return box
+    }
+
+    private func selectedClients(prefix: String) -> [String] {
+        var chosen: [String] = []
+        if checkboxOn("\(prefix)-clash") { chosen.append("clash") }
+        if checkboxOn("\(prefix)-rocket") { chosen.append("shadowrocket") }
+        return chosen
+    }
+
+    private func checkboxOn(_ identifier: String) -> Bool {
+        guard let button = findButton(identifier, in: rows) else { return false }
+        return button.state == .on
+    }
+
+    private func findButton(_ identifier: String, in view: NSView) -> NSButton? {
+        if let button = view as? NSButton, button.identifier?.rawValue == identifier { return button }
+        for child in view.subviews {
+            if let found = findButton(identifier, in: child) { return found }
+        }
+        return nil
+    }
+
+    @objc private func saveSharedNew() {
+        guard let name = field("shared-new-name"), let url = field("shared-new-url") else { return }
+        note.stringValue = onSaveShared(nil, name.stringValue, url.stringValue, selectedClients(prefix: "shared-new")) ?? "通用订阅已写入钥匙串"
+        reload()
+    }
+
+    @objc private func saveSharedExisting(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue,
+              let name = loadShared().first(where: { $0.id == id })?.label,
+              let url = field("shared-\(id)-url") else { return }
+        note.stringValue = onSaveShared(id, name, url.stringValue, selectedClients(prefix: "shared-\(id)")) ?? "分配已更新"
+        reload()
+    }
+
+    @objc private func inspectShared(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue else { return }
+        note.stringValue = onInspect(id)
+        reload()
+    }
+
+    @objc private func deleteShared(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue else { return }
+        note.stringValue = onDeleteShared(id) ?? "已从钥匙串删除"
+        reload()
+    }
+
+    @objc private func importShared(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue, let preview = onPreview(id) else {
+            note.stringValue = "没有这条订阅"
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "导入「\(preview.label)」？"
+        alert.informativeText = preview.lines.joined(separator: "\n")
+        alert.addButton(withTitle: "导入")
+        alert.addButton(withTitle: "取消")
+        if alert.runModal() == .alertFirstButtonReturn {
+            note.stringValue = onConfirmImport(id)
+            reload()
+        }
     }
 
     private func block(_ item: SecretDisplay) -> NSView {

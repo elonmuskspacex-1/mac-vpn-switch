@@ -12,6 +12,8 @@ public final class Engine {
     private let subscription: SubscriptionApplying?
     private let login: LoginFilling?
     private let native: NativeControlling
+    private let fetcher: SubscriptionFetching?
+    private let links: LinkOpening?
     private let lock = NSLock()
     private let op = NSLock()
 
@@ -60,7 +62,9 @@ public final class Engine {
         secrets: SecretStoring? = nil,
         subscription: SubscriptionApplying? = nil,
         login: LoginFilling? = nil,
-        native: NativeControlling? = nil
+        native: NativeControlling? = nil,
+        fetcher: SubscriptionFetching? = nil,
+        links: LinkOpening? = nil
     ) {
         self.scripts = scripts
         self.prober = prober
@@ -73,6 +77,8 @@ public final class Engine {
         self.subscription = subscription
         self.login = login
         self.native = native ?? EmptyNative()
+        self.fetcher = fetcher
+        self.links = links
         FileStore.ensureDirectory(paths.root)
         let scriptPath = vpnCtlPath ?? CtlPath.resolve(env: self.env, home: NSHomeDirectory())
         self.clients = ClientCatalog.loadOrCreate(at: paths.clients, vpnCtlPath: scriptPath)
@@ -1010,6 +1016,104 @@ public final class Engine {
         SecretBook.delete(store: secrets, client: client, kind: kind)
     }
 
+    public func sharedSubscriptions() -> [SharedSubscriptionPublic] {
+        SharedSubscriptionBook.publish(SharedSubscriptionBook.list(store: secrets), stats: loadStats())
+    }
+
+    public func saveSharedSubscription(id: String?, label: String, url: String, clients: [String]) -> String? {
+        SharedSubscriptionBook.save(store: secrets, id: id, label: label, url: url, clients: clients)
+    }
+
+    public func deleteSharedSubscription(id: String) -> String? {
+        let error = SharedSubscriptionBook.delete(store: secrets, id: id)
+        if error == nil {
+            var stats = loadStats()
+            stats.removeAll { $0.id == id }
+            saveStats(stats)
+        }
+        return error
+    }
+
+    public func inspectSharedSubscription(id: String) -> String {
+        guard let row = SharedSubscriptionBook.list(store: secrets).first(where: { $0.id == id }) else { return "没有这条订阅" }
+        guard let fetcher else { return "当前环境不能拉取订阅" }
+        let fetched = fetcher.fetch(url: row.url)
+        if let error = fetched.error, fetched.body.isEmpty {
+            return "拉取失败。\(error)"
+        }
+        var stats = SubscriptionText.summarize(body: fetched.body, userInfo: fetched.userInfo)
+        stats = SubscriptionStats(id: id, format: stats.format, nodes: stats.nodes, upload: stats.upload, download: stats.download, total: stats.total, expire: stats.expire)
+        var stored = loadStats()
+        stored.removeAll { $0.id == id }
+        stored.append(stats)
+        saveStats(stored)
+        return "\(row.label)：\(stats.nodes) 个节点，\(SubscriptionText.remaining(upload: stats.upload, download: stats.download, total: stats.total))，\(SubscriptionText.expire(stats.expire))"
+    }
+
+    public func previewSharedImport(id: String) -> ImportPreview? {
+        guard let row = SharedSubscriptionBook.list(store: secrets).first(where: { $0.id == id }) else { return nil }
+        return ImportPreview(id: row.id, label: row.label, clients: row.clients, lines: importLines(for: row.clients))
+    }
+
+    public func confirmSharedImport(id: String, home: String) -> String {
+        guard let row = SharedSubscriptionBook.list(store: secrets).first(where: { $0.id == id }) else { return "没有这条订阅" }
+        var notes: [String] = []
+        if row.clients.contains("clash") {
+            notes.append(writeMihomo(row, home: home))
+        }
+        if row.clients.contains("shadowrocket") {
+            notes.append(openShadowrocket(row))
+        }
+        let text = notes.joined(separator: "")
+        _ = withLock {
+            appendLogUnlocked(source: .window, from: "", to: row.clients.joined(separator: ","), reason: "导入订阅 \(row.label)", ok: !text.contains("失败") && !text.contains("读不到"), exitCode: 0, output: "")
+        }
+        return text
+    }
+
+    private func importLines(for clients: [String]) -> [String] {
+        var lines: [String] = []
+        if clients.contains("clash") {
+            lines.append("mihomo：先把配置备份为 .huanxian-backup，再写入订阅。provider 使用 DIRECT，并在规则最前加入订阅域名直连。")
+        }
+        if clients.contains("shadowrocket") {
+            lines.append("小火箭：打开客户端并请求导入这条订阅。")
+        }
+        return lines
+    }
+
+    private func writeMihomo(_ row: SharedSubscription, home: String) -> String {
+        guard let path = MihomoConfigLocations.candidates(home: home).first(where: { FileManager.default.fileExists(atPath: $0) }) else {
+            return "读不到 mihomo 配置，没有写入。"
+        }
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8),
+              let updated = MihomoConfigEdit.installingDirectProvider(yaml: text, provider: row.id, url: row.url) else {
+            return "没有改成带直连的订阅配置。"
+        }
+        if let error = ConfigFileBackup.replace(at: path, with: updated) { return error + "。" }
+        if let subscription, let error = subscription.refreshClashProvider(port: 9090, provider: row.id) {
+            return "已备份并写入 mihomo，但刷新失败。\(error)。"
+        }
+        return "已备份并写入 mihomo，订阅域名走直连。"
+    }
+
+    private func openShadowrocket(_ row: SharedSubscription) -> String {
+        guard let link = ShadowrocketLink.addSubscription(url: row.url, remark: row.label) else { return "小火箭导入链接无效。" }
+        guard let links else { return "当前环境不能打开小火箭。" }
+        if let error = links.open(url: link) { return "没能打开小火箭。\(error)。" }
+        return "已打开小火箭并请求导入。"
+    }
+
+    private func loadStats() -> [SubscriptionStats] {
+        guard let data = try? Data(contentsOf: paths.subscriptionStats) else { return [] }
+        return (try? JSONCoders.decoder().decode([SubscriptionStats].self, from: data)) ?? []
+    }
+
+    private func saveStats(_ stats: [SubscriptionStats]) {
+        guard let data = try? JSONCoders.encoder().encode(stats) else { return }
+        try? data.write(to: paths.subscriptionStats, options: .atomic)
+    }
+
     public func proposeMihomoSubscriptions(home: String) -> [SubscriptionProposal] {
         var found: [String] = []
         for path in MihomoConfigLocations.candidates(home: home) {
@@ -1073,14 +1177,27 @@ public final class Engine {
             return nil
         }
         withLock { lastRecoveryAt = now }
+        var providerNames: [String] = []
         if secrets.contains(account: SecretAccount.key(client: "clash", kind: .subscription) ?? "") {
-            if let subscription {
-                if let error = subscription.refreshClashProvider(port: 9090, provider: clashProviderName) {
-                    return AppEvent(title: "换线", body: "更新订阅失败。请到账号与订阅里重新填写。\(error)", key: "subscription")
+            providerNames.append(clashProviderName)
+        }
+        for item in SharedSubscriptionBook.list(store: secrets) where item.clients.contains("clash") && !providerNames.contains(item.id) {
+            providerNames.append(item.id)
+        }
+        if !providerNames.isEmpty {
+            guard let subscription else {
+                return AppEvent(title: "换线", body: "已保存 mihomo 订阅，但当前环境不能替它刷新。请到客户端里更新。", key: "subscription")
+            }
+            var errors: [String] = []
+            for name in providerNames {
+                if let error = subscription.refreshClashProvider(port: 9090, provider: name) {
+                    errors.append(error)
                 }
+            }
+            if errors.isEmpty {
                 return AppEvent(title: "换线", body: "已更新 mihomo 订阅，正在重新检测。", key: "subscription")
             }
-            return AppEvent(title: "换线", body: "已保存 mihomo 订阅，但当前环境不能替它刷新。请到客户端里更新。", key: "subscription")
+            return AppEvent(title: "换线", body: "更新订阅失败。请到账号与订阅里重新填写。\(errors.joined(separator: " "))", key: "subscription")
         }
         if authExpired {
             let message = relogin("jilianyun")

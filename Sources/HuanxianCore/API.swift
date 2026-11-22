@@ -121,6 +121,18 @@ public struct SecretStatusEnvelope: Codable, Equatable {
     public var items: [SecretPresence]
 }
 
+public struct SharedSubscriptionEnvelope: Codable, Equatable {
+    public var ok: Bool
+    public var items: [SharedSubscriptionPublic]
+    public var message: String
+}
+
+public struct ImportPreviewEnvelope: Codable, Equatable {
+    public var ok: Bool
+    public var preview: ImportPreview?
+    public var message: String
+}
+
 public struct PlainMessage: Codable, Equatable {
     public var ok: Bool
     public var message: String
@@ -205,6 +217,43 @@ public enum APIRouter {
             return .json(200, engine.metrics(limit: limit))
         case ("GET", "/v1/secrets"):
             return .json(200, SecretStatusEnvelope(ok: true, items: engine.secretPresence()))
+        case ("GET", "/v1/subscriptions"):
+            return .json(200, SharedSubscriptionEnvelope(ok: true, items: engine.sharedSubscriptions(), message: ""))
+        case ("POST", "/v1/subscriptions"):
+            let clients = jsonStringArray(request.body, key: "clients") ?? []
+            if let error = engine.saveSharedSubscription(
+                id: jsonString(request.body, key: "id"),
+                label: jsonString(request.body, key: "label") ?? "",
+                url: jsonString(request.body, key: "url") ?? "",
+                clients: clients
+            ) {
+                return .message(400, error: "bad_request", message: error)
+            }
+            return .json(200, SharedSubscriptionEnvelope(ok: true, items: engine.sharedSubscriptions(), message: "已写入钥匙串"))
+        case ("POST", "/v1/subscriptions/delete"):
+            guard let id = jsonString(request.body, key: "id") else {
+                return .message(400, error: "bad_request", message: "需要 id")
+            }
+            if let error = engine.deleteSharedSubscription(id: id) {
+                return .message(400, error: "bad_request", message: error)
+            }
+            return .json(200, SharedSubscriptionEnvelope(ok: true, items: engine.sharedSubscriptions(), message: "已删除"))
+        case ("POST", "/v1/subscriptions/inspect"):
+            guard let id = jsonString(request.body, key: "id") else {
+                return .message(400, error: "bad_request", message: "需要 id")
+            }
+            return .json(200, SharedSubscriptionEnvelope(ok: true, items: engine.sharedSubscriptions(), message: engine.inspectSharedSubscription(id: id)))
+        case ("POST", "/v1/subscriptions/import"):
+            guard let id = jsonString(request.body, key: "id") else {
+                return .message(400, error: "bad_request", message: "需要 id")
+            }
+            guard jsonBool(request.body, key: "confirm") == true else {
+                guard let preview = engine.previewSharedImport(id: id) else {
+                    return .message(400, error: "bad_request", message: "没有这条订阅")
+                }
+                return .json(200, ImportPreviewEnvelope(ok: true, preview: preview, message: "确认后才会写入或打开客户端"))
+            }
+            return .json(200, SharedSubscriptionEnvelope(ok: true, items: engine.sharedSubscriptions(), message: engine.confirmSharedImport(id: id, home: NSHomeDirectory())))
         case ("POST", "/v1/secrets/refresh"):
             return .json(200, PlainMessage(ok: true, message: engine.refreshSavedSubscriptions()))
         case ("POST", "/v1/secrets/relogin"):
@@ -248,5 +297,9 @@ public enum APIRouter {
 
     private static func jsonBool(_ body: Data, key: String) -> Bool? {
         jsonObject(body)?[key] as? Bool
+    }
+
+    private static func jsonStringArray(_ body: Data, key: String) -> [String]? {
+        jsonObject(body)?[key] as? [String]
     }
 }

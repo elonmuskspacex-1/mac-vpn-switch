@@ -53,7 +53,7 @@ description: 查询和控制本机「换线」App（小火箭、mihomo、极连�
 - `target_down` 表示这条线刚刚测速失败，换一条测通的。
 - `speedtest` 和 `metrics` 不会改系统代理。
 - 不要执行 `vpn_ctl.sh switch`，不要读订阅 URL、`vpn.env` 或节点密码。`secrets` 只告诉你有没有保存，不能用来取出内容。
-- 订阅过期或要重新登录时，用 `refresh-sub` 或 `relogin`，不要自己打开钥匙串。
+- 订阅过期或要重新登录时，用 `refresh-sub` 或 `relogin`，不要自己打开钥匙串。通用订阅的全文不在接口里，导入要在换线窗口里确认。
 - 令牌在 `~/Library/Application Support/换线/token`。命令行会自己读。不要把令牌写进技能、仓库或日志。
 - 要自己判断时用 `metrics`。要本机规则的结论时用 `analyze`。
 

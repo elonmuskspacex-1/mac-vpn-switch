@@ -110,6 +110,18 @@ Authorization: Bearer <令牌>
 
 `POST /v1/check` 马上检测。`POST /v1/pin` 正文 `{"client":"clash"}` 固定线路，`{"enabled":false}` 取消固定。
 
+## subscriptions
+
+`GET /v1/subscriptions` 返回通用订阅的名称、遮罩、分配到的客户端、节点数、剩余流量和到期时间。没有订阅全文。
+
+`POST /v1/subscriptions` 正文 `{"label":"主订阅","url":"https://…","clients":["clash","shadowrocket"]}`。`clients` 只能是 `clash` 和 `shadowrocket`。写入钥匙串。
+
+`POST /v1/subscriptions/inspect` 正文 `{"id":"…"}` 直连拉取一次，更新节点数和流量。
+
+`POST /v1/subscriptions/import` 正文 `{"id":"…","confirm":false}` 只返回将要做的事。`confirm` 为 true 才会备份并写入 mihomo，或打开小火箭。
+
+`POST /v1/subscriptions/delete` 正文 `{"id":"…"}`。
+
 ## clients
 
 `GET /v1/clients`

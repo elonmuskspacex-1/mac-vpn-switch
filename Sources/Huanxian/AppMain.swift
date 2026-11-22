@@ -50,7 +50,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             secrets: KeychainSecretStore(),
             subscription: ClashSubscriptionWorker(),
             login: AccessibilityLoginFiller(),
-            native: DarwinNativeControl()
+            native: DarwinNativeControl(),
+            fetcher: DirectSubscriptionFetcher(),
+            links: WorkspaceLinkOpener()
         )
         windowController = MainWindowController()
         super.init()
@@ -188,6 +190,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         accountController.onRelogin = { [weak self] in
             self?.engine.relogin("jilianyun") ?? ""
+        }
+        accountController.loadShared = { [weak self] in self?.engine.sharedSubscriptions() ?? [] }
+        accountController.onSaveShared = { [weak self] id, label, url, clients in
+            self?.engine.saveSharedSubscription(id: id, label: label, url: url, clients: clients)
+        }
+        accountController.onDeleteShared = { [weak self] id in
+            self?.engine.deleteSharedSubscription(id: id)
+        }
+        accountController.onInspect = { [weak self] id in
+            self?.engine.inspectSharedSubscription(id: id) ?? ""
+        }
+        accountController.onPreview = { [weak self] id in
+            self?.engine.previewSharedImport(id: id)
+        }
+        accountController.onConfirmImport = { [weak self] id in
+            self?.engine.confirmSharedImport(id: id, home: NSHomeDirectory()) ?? ""
+        }
+    }
+
+    final class WorkspaceLinkOpener: LinkOpening {
+        func open(url: String) -> String? {
+            guard let link = URL(string: url) else { return "链接无效" }
+            return NSWorkspace.shared.open(link) ? nil : "没能打开小火箭"
         }
     }
 
