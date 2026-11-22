@@ -577,29 +577,45 @@ public final class DirectSubscriptionFetcher: SubscriptionFetching {
         let box = FetchBox()
         session.dataTask(with: request) { data, response, error in
             if let error {
-                box.error = error.localizedDescription
+                box.finish(status: 0, body: "", userInfo: "", error: error.localizedDescription)
             } else if let http = response as? HTTPURLResponse {
-                box.status = http.statusCode
-                box.userInfo = http.value(forHTTPHeaderField: "subscription-userinfo") ?? ""
+                let info = http.value(forHTTPHeaderField: "subscription-userinfo") ?? ""
                 if (200...299).contains(http.statusCode) {
-                    box.body = String(data: data ?? Data(), encoding: .utf8) ?? ""
+                    box.finish(status: http.statusCode, body: String(data: data ?? Data(), encoding: .utf8) ?? "", userInfo: info, error: nil)
                 } else {
-                    box.error = "订阅服务器 HTTP \(http.statusCode)"
+                    box.finish(status: http.statusCode, body: "", userInfo: info, error: "订阅服务器 HTTP \(http.statusCode)")
                 }
             } else {
-                box.error = "订阅没有响应"
+                box.finish(status: 0, body: "", userInfo: "", error: "订阅没有响应")
             }
             semaphore.signal()
         }.resume()
         _ = semaphore.wait(timeout: .now() + 16)
-        if box.status == 0 && box.error == nil { box.error = "订阅没有响应" }
-        return SubscriptionFetch(status: box.status, body: box.body, userInfo: box.userInfo, error: box.error)
+        var saved = box.snapshot()
+        if saved.status == 0 && saved.error == nil { saved.error = "订阅没有响应" }
+        return SubscriptionFetch(status: saved.status, body: saved.body, userInfo: saved.userInfo, error: saved.error)
     }
 }
 
 private final class FetchBox {
-    var status = 0
-    var body = ""
-    var userInfo = ""
-    var error: String?
+    private let lock = NSLock()
+    private var status = 0
+    private var body = ""
+    private var userInfo = ""
+    private var error: String?
+
+    func finish(status: Int, body: String, userInfo: String, error: String?) {
+        lock.lock()
+        self.status = status
+        self.body = body
+        self.userInfo = userInfo
+        self.error = error
+        lock.unlock()
+    }
+
+    func snapshot() -> (status: Int, body: String, userInfo: String, error: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (status, body, userInfo, error)
+    }
 }

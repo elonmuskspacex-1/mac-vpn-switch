@@ -2,6 +2,74 @@ import Foundation
 import XCTest
 @testable import HuanxianCore
 
+final class LockedStore<Element> {
+    private let lock = NSLock()
+    private var storage: [Element] = []
+
+    func append(_ element: Element) {
+        lock.lock()
+        storage.append(element)
+        lock.unlock()
+    }
+
+    var values: [Element] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+}
+
+final class LockedMap<Key: Hashable, Value> {
+    private let lock = NSLock()
+    private var storage: [Key: Value]
+
+    init(_ storage: [Key: Value] = [:]) {
+        self.storage = storage
+    }
+
+    subscript(key: Key) -> Value? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return storage[key]
+        }
+        set {
+            lock.lock()
+            storage[key] = newValue
+            lock.unlock()
+        }
+    }
+
+    var snapshot: [Key: Value] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    func replaceAll(_ next: [Key: Value]) {
+        lock.lock()
+        storage = next
+        lock.unlock()
+    }
+}
+
+final class LockedCounter {
+    private let lock = NSLock()
+    private var storage = 0
+
+    func increment() {
+        lock.lock()
+        storage += 1
+        lock.unlock()
+    }
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+}
+
 func makeTempDir() -> URL {
     let url = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
         .appendingPathComponent("huanxian-\(UUID().uuidString)", isDirectory: true)
@@ -10,23 +78,25 @@ func makeTempDir() -> URL {
 }
 
 final class FakeCtl: ScriptRunning {
-    var fields: [String: String]
-    var calls: [String] = []
+    let fields: LockedMap<String, String>
+    private let callStore = LockedStore<String>()
+    var calls: [String] { callStore.values }
     var switchCode: Int32 = 0
     var updateActiveOnSwitch = true
     var failPaths: Set<String> = []
 
     init(fields: [String: String]) {
-        self.fields = fields
+        self.fields = LockedMap(fields)
     }
 
     func run(scriptPath: String, args: [String], timeout: TimeInterval) -> CtlResult {
-        calls.append(args.joined(separator: " "))
+        callStore.append(args.joined(separator: " "))
         if failPaths.contains(scriptPath) {
             return CtlResult(code: 127, stdout: "", stderr: "脚本不存在：\(scriptPath)\n")
         }
         if args == ["detect"] {
-            let text = fields.keys.sorted().map { "\($0)=\(fields[$0] ?? "")\n" }.joined()
+            let copy = fields.snapshot
+            let text = copy.keys.sorted().map { "\($0)=\(copy[$0] ?? "")\n" }.joined()
             return CtlResult(code: 0, stdout: text, stderr: "")
         }
         if args.first == "switch", args.count == 2 {
@@ -48,31 +118,33 @@ final class FakeCtl: ScriptRunning {
 }
 
 final class FakeProber: LatencyProbing {
-    var samples: [String: ProbeSample] = [:]
-    var ports: [Int] = []
-    private let lock = NSLock()
+    private let sampleStore = LockedMap<String, ProbeSample>()
+    private let portStore = LockedStore<Int>()
+    var samples: [String: ProbeSample] {
+        get { sampleStore.snapshot }
+        set { sampleStore.replaceAll(newValue) }
+    }
+    var ports: [Int] { portStore.values }
 
     func measure(client: String, port: Int, proxyProtocol: ProxyProtocol, timeout: TimeInterval) -> ProbeSample {
-        lock.lock()
-        ports.append(port)
-        let sample = samples[client] ?? ProbeSample(
+        portStore.append(port)
+        return sampleStore[client] ?? ProbeSample(
             client: client,
             reachable: false,
             latencyMs: nil,
             error: "missing",
             at: Date()
         )
-        lock.unlock()
-        return sample
     }
 }
 
 final class FakeTransport: InsightTransport {
-    var calls: [(URL, Data, String)] = []
+    private let callStore = LockedStore<(URL, Data, String)>()
+    var calls: [(URL, Data, String)] { callStore.values }
     var result: Result<Data, InsightError> = .failure(.disabled)
 
     func post(url: URL, body: Data, apiKey: String) -> Result<Data, InsightError> {
-        calls.append((url, body, apiKey))
+        callStore.append((url, body, apiKey))
         return result
     }
 }

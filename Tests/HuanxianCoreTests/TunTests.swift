@@ -138,13 +138,14 @@ private final class TunNative: NativeControlling {
 }
 
 private final class RecordingTun: TunActing {
-    var patches: [(String, Bool)] = []
+    private let store = LockedStore<(String, Bool)>()
+    var patches: [(String, Bool)] { store.values }
     func patch(endpoint: MihomoEndpoint, enabled: Bool) -> String {
-        patches.append((endpoint.clientID, enabled))
+        store.append((endpoint.clientID, enabled))
         return enabled ? "已打开 TUN" : "已关闭 TUN"
     }
     func toggleAccessibility(clientID: String, enabled: Bool) -> String {
-        patches.append((clientID, enabled))
+        store.append((clientID, enabled))
         return enabled ? "已打开 TUN" : "已关闭 TUN"
     }
 }

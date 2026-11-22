@@ -141,9 +141,10 @@ private final class FixtureFetch: SubscriptionFetching {
 }
 
 private final class RecordingOpener: LinkOpening {
-    var opened: [String] = []
+    private let store = LockedStore<String>()
+    var opened: [String] { store.values }
     func open(url: String) -> String? {
-        opened.append(url)
+        store.append(url)
         return nil
     }
 }

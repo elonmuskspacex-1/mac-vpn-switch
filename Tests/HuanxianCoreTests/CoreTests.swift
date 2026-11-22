@@ -313,9 +313,10 @@ final class ClientCatalogTests: XCTestCase {
 }
 
 private final class PathScripts: ScriptRunning {
-    var calls: [(String, [String])] = []
+    private let store = LockedStore<(String, [String])>()
+    var calls: [(String, [String])] { store.values }
     func run(scriptPath: String, args: [String], timeout: TimeInterval) -> CtlResult {
-        calls.append((scriptPath, args))
+        store.append((scriptPath, args))
         if scriptPath.hasSuffix("bad.sh") {
             return CtlResult(code: 127, stdout: "", stderr: "脚本不存在：\(scriptPath)\n")
         }

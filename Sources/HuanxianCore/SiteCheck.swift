@@ -100,25 +100,26 @@ public final class ClashAPIController {
         let box = ResultBox()
         URLSession.shared.dataTask(with: request) { data, response, error in
             if let error {
-                box.message = error.localizedDescription
+                box.setMessage(error.localizedDescription)
             } else if let http = response as? HTTPURLResponse {
-                box.status = http.statusCode
+                box.setStatus(http.statusCode)
                 if !(200...299).contains(http.statusCode) {
-                    box.message = "mihomo API HTTP \(http.statusCode)"
+                    box.setMessage("mihomo API HTTP \(http.statusCode)")
                 } else {
-                    box.data = data ?? Data()
+                    box.setData(data ?? Data())
                 }
             } else {
-                box.data = data ?? Data()
+                box.setData(data ?? Data())
             }
             semaphore.signal()
         }.resume()
         _ = semaphore.wait(timeout: .now() + timeout + 1)
-        let status = box.status ?? 0
-        if box.data == nil {
-            return (nil, status, box.message ?? "mihomo API 没有响应")
+        let saved = box.snapshot()
+        let status = saved.status ?? 0
+        if saved.data == nil {
+            return (nil, status, saved.message ?? "mihomo API 没有响应")
         }
-        return (box.data, status, nil)
+        return (saved.data, status, nil)
     }
 
     /// Read-only snapshot of `/proxies`. Does not select a node. The secret stays in this call.
@@ -149,11 +150,11 @@ public final class ClashAPIController {
         let semaphore = DispatchSemaphore(value: 0)
         let box = ResultBox()
         URLSession.shared.dataTask(with: request) { _, response, _ in
-            box.status = (response as? HTTPURLResponse)?.statusCode
+            box.setStatus((response as? HTTPURLResponse)?.statusCode)
             semaphore.signal()
         }.resume()
         _ = semaphore.wait(timeout: .now() + 4)
-        return box.status ?? 0
+        return box.snapshot().status ?? 0
     }
 }
 
@@ -309,9 +310,34 @@ private enum DarwinUnixHTTP {
 #endif
 
 private final class ResultBox {
-    var data: Data?
-    var message: String?
-    var status: Int?
+    private let lock = NSLock()
+    private var data: Data?
+    private var message: String?
+    private var status: Int?
+
+    func setData(_ data: Data?) {
+        lock.lock()
+        self.data = data
+        lock.unlock()
+    }
+
+    func setMessage(_ message: String?) {
+        lock.lock()
+        self.message = message
+        lock.unlock()
+    }
+
+    func setStatus(_ status: Int?) {
+        lock.lock()
+        self.status = status
+        lock.unlock()
+    }
+
+    func snapshot() -> (data: Data?, message: String?, status: Int?) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (data, message, status)
+    }
 }
 
 public final class ClashSubscriptionWorker: SubscriptionApplying {
@@ -330,16 +356,17 @@ public final class ClashSubscriptionWorker: SubscriptionApplying {
         let box = ResultBox()
         URLSession.shared.dataTask(with: request) { _, response, error in
             if let error {
-                box.message = error.localizedDescription
+                box.setMessage(error.localizedDescription)
             } else if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                box.message = "mihomo 订阅刷新 HTTP \(http.statusCode)。若接口要求密钥，把它放在应用支持目录的 clash.secret，不要写进仓库。"
+                box.setMessage("mihomo 订阅刷新 HTTP \(http.statusCode)。若接口要求密钥，把它放在应用支持目录的 clash.secret，不要写进仓库。")
             } else {
-                box.data = Data()
+                box.setData(Data())
             }
             semaphore.signal()
         }.resume()
         _ = semaphore.wait(timeout: .now() + 21)
-        return box.data == nil ? (box.message ?? "订阅刷新没有响应") : nil
+        let saved = box.snapshot()
+        return saved.data == nil ? (saved.message ?? "订阅刷新没有响应") : nil
     }
 
     public func backupAndWriteProviderURL(configPath: String, provider: String, url: String) -> String? {
@@ -403,23 +430,26 @@ public final class ProxySiteChecker: SiteChecking {
         let box = ResultBox()
         session.dataTask(with: request) { _, response, error in
             if let error {
-                box.message = error.localizedDescription
+                box.setMessage(error.localizedDescription)
             }
-            box.status = (response as? HTTPURLResponse)?.statusCode
+            box.setStatus((response as? HTTPURLResponse)?.statusCode)
             semaphore.signal()
         }.resume()
         _ = semaphore.wait(timeout: .now() + timeout + 1)
         session.invalidateAndCancel()
+        let saved = box.snapshot()
         let ms = Int(Date().timeIntervalSince(started) * 1000)
-        if let status = box.status, CheckCatalog.isUp(status: status) {
+        if let status = saved.status, CheckCatalog.isUp(status: status) {
             return SiteSample(target: target, status: status, latencyMs: ms, error: nil)
         }
-        return SiteSample(target: target, status: box.status, latencyMs: nil, error: box.message ?? "不通")
+        return SiteSample(target: target, status: saved.status, latencyMs: nil, error: saved.message ?? "不通")
     }
 }
 
 /// Classifies loopback listeners. `/version` Unauthorized marks the controller. A generate_204 through the port marks a mixed listener. Secrets are never read.
 public final class LoopbackPortClassifier: PortClassifying {
+    private static let queue = DispatchQueue(label: "huanxian.classify", attributes: .concurrent)
+
     public init() {}
 
     public func classify(ports: [Int]) -> [Int: PortRole] {
@@ -427,7 +457,7 @@ public final class LoopbackPortClassifier: PortClassifying {
         let group = DispatchGroup()
         for port in Set(ports) where (1...65535).contains(port) {
             group.enter()
-            DispatchQueue.global(qos: .userInitiated).async {
+            Self.queue.async {
                 let version = Self.get(url: "http://127.0.0.1:\(port)/version", proxy: nil)
                 let unauthorized = ListenerLayout.isController(status: version.status, body: version.body)
                 let alive = unauthorized ? false : Self.proxyAlive(port: port)
@@ -465,14 +495,15 @@ public final class LoopbackPortClassifier: PortClassifying {
         let semaphore = DispatchSemaphore(value: 0)
         let box = ResultBox()
         session.dataTask(with: request) { data, response, _ in
-            box.status = (response as? HTTPURLResponse)?.statusCode
-            box.data = data
+            box.setStatus((response as? HTTPURLResponse)?.statusCode)
+            box.setData(data)
             semaphore.signal()
         }.resume()
         _ = semaphore.wait(timeout: .now() + 1.2)
         session.invalidateAndCancel()
-        let body = box.data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-        return (box.status ?? 0, body)
+        let saved = box.snapshot()
+        let body = saved.data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        return (saved.status ?? 0, body)
     }
 }
 

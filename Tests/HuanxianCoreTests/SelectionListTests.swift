@@ -212,7 +212,9 @@ final class SelectionListTests: XCTestCase {
 
     func testMeasurePickerDelayStoresProxyLatency() {
         let (engine, _, prober, _, _) = makeEngine()
-        prober.samples["shadowrocket"] = sample("shadowrocket", ms: 42)
+        var samples = prober.samples
+        samples["shadowrocket"] = sample("shadowrocket", ms: 42)
+        prober.samples = samples
         let stored = engine.measurePickerDelay(clientID: "shadowrocket", node: "")
         XCTAssertEqual(stored.milliseconds, 42)
         XCTAssertFalse(stored.timedOut)

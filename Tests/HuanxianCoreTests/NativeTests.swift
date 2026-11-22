@@ -296,8 +296,22 @@ final class NativeModeTests: XCTestCase {
 }
 
 private final class FakeNative: NativeControlling {
-    var view = SystemView()
-    var applied: [(Int, ProxyProtocol)] = []
+    private let lock = NSLock()
+    private var stored = SystemView()
+    private let appliedStore = LockedStore<(Int, ProxyProtocol)>()
+    var view: SystemView {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+        set {
+            lock.lock()
+            stored = newValue
+            lock.unlock()
+        }
+    }
+    var applied: [(Int, ProxyProtocol)] { appliedStore.values }
     var forbid = false
 
     func readSystem() -> SystemView { view }
@@ -306,7 +320,7 @@ private final class FakeNative: NativeControlling {
         if forbid {
             return CtlResult(code: 126, stdout: "", stderr: "forbidden: activate blocked by HUANXIAN_FORBID_SWITCH\n")
         }
-        applied.append((port, kind))
+        appliedStore.append((port, kind))
         return CtlResult(code: 0, stdout: "proxy 127.0.0.1:\(port)\n", stderr: "")
     }
 
@@ -320,7 +334,8 @@ private final class FakeNative: NativeControlling {
 }
 
 private final class RecordingClash: ClashPicturing {
-    var secrets: [String?] = []
+    private let secretStore = LockedStore<String?>()
+    var secrets: [String?] { secretStore.values }
     func pictureUnix(path: String, secret: String?) -> ClashPicture { .unavailable }
     func nodeDelay(port: Int, unixPath: String, secret: String?, node: String) -> (milliseconds: Int?, timedOut: Bool) {
         _ = (port, unixPath, secret, node)
@@ -337,7 +352,7 @@ private final class RecordingClash: ClashPicturing {
         return CtlResult(code: 126, stdout: "", stderr: "forbidden: activate blocked by HUANXIAN_FORBID_SWITCH\n")
     }
     func picture(port: Int, secret: String?) -> ClashPicture {
-        secrets.append(secret)
+        secretStore.append(secret)
         guard secret == "fixture-marker" else { return .needsSecret }
         return ClashJSON.picture(
             proxiesJSON: #"{"proxies":{"GLOBAL":{"type":"Selector","all":[],"now":"DIRECT"}}}"#,
@@ -351,6 +366,7 @@ private final class ClashAuthServer {
     let port: Int
     let secret: String
     private let fd: Int32
+    private let state = NSLock()
     private var running = true
 
     init(secret: String) throws {
@@ -363,12 +379,20 @@ private final class ClashAuthServer {
     }
 
     func stop() {
+        state.lock()
         running = false
+        state.unlock()
         Sock.close(fd)
     }
 
+    private func stillRunning() -> Bool {
+        state.lock()
+        defer { state.unlock() }
+        return running
+    }
+
     private func serve() {
-        while running {
+        while stillRunning() {
             let client = accept(fd, nil, nil)
             if client < 0 { break }
             let data = (try? Sock.recvSome(client, max: 4096, deadline: Date().addingTimeInterval(1))) ?? Data()
@@ -384,7 +408,7 @@ private final class ClashAuthServer {
 }
 
 private final class PortSites: SiteChecking {
-    var upPort: Int
+    let upPort: Int
     init(upPort: Int) { self.upPort = upPort }
     func check(target: CheckTarget, proxyPort: Int?, proxyProtocol: ProxyProtocol?, timeout: TimeInterval) -> SiteSample {
         if target.group == .local {

@@ -958,7 +958,7 @@ public final class Engine {
         let group = DispatchGroup()
         for line in lines {
             group.enter()
-            DispatchQueue.global(qos: .userInitiated).async {
+            probeQueue.async {
                 var sample = self.prober.measure(client: line.id, port: line.proxyPort, proxyProtocol: line.proxyProtocol, timeout: timeout)
                 sample.at = self.clock()
                 bag.add(sample)
@@ -1902,6 +1902,8 @@ public final class Engine {
         return body()
     }
 }
+
+private let probeQueue = DispatchQueue(label: "huanxian.probe", attributes: .concurrent)
 
 private final class ProbeBag {
     private let lock = NSLock()

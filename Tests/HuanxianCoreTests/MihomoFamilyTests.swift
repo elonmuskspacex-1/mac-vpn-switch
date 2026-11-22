@@ -218,11 +218,25 @@ final class MihomoFamilyTests: XCTestCase {
 }
 
 private final class FamilyNative: NativeControlling {
-    var view = SystemView()
-    var applied: [(Int, ProxyProtocol)] = []
+    private let lock = NSLock()
+    private var stored = SystemView()
+    private let appliedStore = LockedStore<(Int, ProxyProtocol)>()
+    var view: SystemView {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+        set {
+            lock.lock()
+            stored = newValue
+            lock.unlock()
+        }
+    }
+    var applied: [(Int, ProxyProtocol)] { appliedStore.values }
     func readSystem() -> SystemView { view }
     func setProxy(port: Int, kind: ProxyProtocol) -> CtlResult {
-        applied.append((port, kind))
+        appliedStore.append((port, kind))
         return CtlResult(code: 0, stdout: "", stderr: "")
     }
     func openApplication(_ name: String) -> CtlResult { CtlResult(code: 0, stdout: name, stderr: "") }
@@ -230,11 +244,15 @@ private final class FamilyNative: NativeControlling {
 }
 
 private final class FixedPorts: PortClassifying {
-    var roles: [Int: PortRole]
+    private let lock = NSLock()
+    private var roles: [Int: PortRole]
     init(_ roles: [Int: PortRole]) { self.roles = roles }
     func classify(ports: [Int]) -> [Int: PortRole] {
+        lock.lock()
+        let copy = roles
+        lock.unlock()
         var found: [Int: PortRole] = [:]
-        for port in ports { if let role = roles[port] { found[port] = role } }
+        for port in ports { if let role = copy[port] { found[port] = role } }
         return found
     }
 }
@@ -247,11 +265,13 @@ private final class FamilySites: SiteChecking {
 }
 
 private final class SecretRecordingClash: ClashPicturing {
-    var secrets: [String] = []
-    var selects: [(port: Int, node: String)] = []
+    private let secretStore = LockedStore<String>()
+    private let selectStore = LockedStore<(port: Int, node: String)>()
+    var secrets: [String] { secretStore.values }
+    var selects: [(port: Int, node: String)] { selectStore.values }
 
     func picture(port: Int, secret: String?) -> ClashPicture {
-        if let secret { secrets.append(secret) }
+        if let secret { secretStore.append(secret) }
         return ClashJSON.picture(
             proxiesJSON: #"{"proxies":{"GLOBAL":{"type":"Selector","all":["香港 01"],"now":"香港 01"},"香港 01":{"type":"Vless"}}}"#,
             providersJSON: "",
@@ -260,7 +280,7 @@ private final class SecretRecordingClash: ClashPicturing {
     }
 
     func pictureUnix(path: String, secret: String?) -> ClashPicture {
-        if let secret { secrets.append(secret) }
+        if let secret { secretStore.append(secret) }
         _ = path
         return .unavailable
     }
@@ -277,7 +297,7 @@ private final class SecretRecordingClash: ClashPicturing {
 
     func selectNode(port: Int, unixPath: String, secret: String?, group: String, node: String) -> CtlResult {
         _ = (unixPath, secret, group)
-        selects.append((port, node))
+        selectStore.append((port, node))
         return CtlResult(code: 126, stdout: "", stderr: "forbidden: activate blocked by HUANXIAN_FORBID_SWITCH\n")
     }
 }

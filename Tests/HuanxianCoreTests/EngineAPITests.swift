@@ -394,6 +394,7 @@ final class OneShotHTTP {
     let port: Int
     let closedPort: Int
     private let fd: Int32
+    private let state = NSLock()
     private var running = true
 
     init() throws {
@@ -409,12 +410,20 @@ final class OneShotHTTP {
     }
 
     func stop() {
+        state.lock()
         running = false
+        state.unlock()
         Sock.close(fd)
     }
 
+    private func stillRunning() -> Bool {
+        state.lock()
+        defer { state.unlock() }
+        return running
+    }
+
     private func serve() {
-        while running {
+        while stillRunning() {
             let client = accept(fd, nil, nil)
             if client < 0 { break }
             let deadline = Date().addingTimeInterval(1)
@@ -429,6 +438,7 @@ final class OneShotHTTP {
 final class OneShotSOCKS {
     let port: Int
     private let fd: Int32
+    private let state = NSLock()
     private var running = true
 
     init() throws {
@@ -440,12 +450,20 @@ final class OneShotSOCKS {
     }
 
     func stop() {
+        state.lock()
         running = false
+        state.unlock()
         Sock.close(fd)
     }
 
+    private func stillRunning() -> Bool {
+        state.lock()
+        defer { state.unlock() }
+        return running
+    }
+
     private func serve() {
-        while running {
+        while stillRunning() {
             let client = accept(fd, nil, nil)
             if client < 0 { break }
             let deadline = Date().addingTimeInterval(2)

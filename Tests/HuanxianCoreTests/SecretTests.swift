@@ -94,9 +94,10 @@ final class SecretTests: XCTestCase {
 }
 
 private final class CountingRefresh: SubscriptionApplying {
-    var calls = 0
+    private let counter = LockedCounter()
+    var calls: Int { counter.value }
     func refreshClashProvider(port: Int, provider: String) -> String? {
-        calls += 1
+        counter.increment()
         return nil
     }
     func backupAndWriteProviderURL(configPath: String, provider: String, url: String) -> String? {

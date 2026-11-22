@@ -176,11 +176,25 @@ private final class Harness {
 }
 
 private final class CountNative: NativeControlling {
-    var view = SystemView()
-    var proxies: [(Int, ProxyProtocol)] = []
+    private let lock = NSLock()
+    private var stored = SystemView()
+    private let proxyStore = LockedStore<(Int, ProxyProtocol)>()
+    var view: SystemView {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+        set {
+            lock.lock()
+            stored = newValue
+            lock.unlock()
+        }
+    }
+    var proxies: [(Int, ProxyProtocol)] { proxyStore.values }
     func readSystem() -> SystemView { view }
     func setProxy(port: Int, kind: ProxyProtocol) -> CtlResult {
-        proxies.append((port, kind))
+        proxyStore.append((port, kind))
         return CtlResult(code: 0, stdout: "", stderr: "")
     }
     func openApplication(_ name: String) -> CtlResult { CtlResult(code: 0, stdout: name, stderr: "") }
@@ -188,14 +202,16 @@ private final class CountNative: NativeControlling {
 }
 
 private final class RecordingApps: AppControlling {
-    var launches: [String] = []
-    var quits: [String] = []
+    private let launchStore = LockedStore<String>()
+    private let quitStore = LockedStore<String>()
+    var launches: [String] { launchStore.values }
+    var quits: [String] { quitStore.values }
     func launch(clientID: String) -> CtlResult {
-        launches.append(clientID)
+        launchStore.append(clientID)
         return CtlResult(code: 0, stdout: "", stderr: "")
     }
     func requestQuit(clientID: String, pids: [Int]) -> CtlResult {
-        quits.append(clientID)
+        quitStore.append(clientID)
         _ = pids
         return CtlResult(code: 0, stdout: "", stderr: "")
     }

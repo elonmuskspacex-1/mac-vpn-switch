@@ -354,6 +354,9 @@ public enum HealthPolicy {
 }
 
 public enum ParallelWork {
+    /// Private pool so a caller already on the global queue can wait without starving these workers.
+    private static let queue = DispatchQueue(label: "huanxian.parallel", attributes: .concurrent)
+
     /// Runs work with at most `limit` items at a time. Completion order is not sorted; callers key results themselves.
     public static func run<T, U>(items: [T], limit: Int, _ body: @escaping (T) -> U) -> [U] {
         let width = max(1, limit)
@@ -362,7 +365,7 @@ public enum ParallelWork {
         let group = DispatchGroup()
         for _ in 0..<min(width, items.count) {
             group.enter()
-            DispatchQueue.global(qos: .userInitiated).async {
+            queue.async {
                 defer { group.leave() }
                 while true {
                     guard let current = bag.next(limit: items.count) else { return }
