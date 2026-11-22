@@ -131,7 +131,7 @@ final class ClientManageTests: XCTestCase {
         XCTAssertFalse(harness.engine.snapshot().autoManage)
         let started = harness.engine.startClient("swiftgate")
         XCTAssertTrue(started.contains("已启动") || started.contains("尚未") || started.contains("停止重试"))
-        XCTAssertEqual(harness.apps.launches, ["swiftgate", "swiftgate"])
+        XCTAssertEqual(harness.apps.launches, ["swiftgate"])
         XCTAssertTrue(harness.engine.quitClient("jilianyun").contains("没有在运行"))
     }
 }

@@ -161,8 +161,15 @@ private struct Partial: Codable {
 struct RuntimeState: Codable, Equatable {
     var lastSwitchAt: Date?
     var notified: [String: Date]
+    var pauses: [String: LinePause]
 
-    static let empty = RuntimeState(lastSwitchAt: nil, notified: [:])
+    init(lastSwitchAt: Date?, notified: [String: Date], pauses: [String: LinePause] = [:]) {
+        self.lastSwitchAt = lastSwitchAt
+        self.notified = notified
+        self.pauses = pauses
+    }
+
+    static let empty = RuntimeState(lastSwitchAt: nil, notified: [:], pauses: [:])
 
     static func load(from url: URL) -> RuntimeState {
         guard let data = try? Data(contentsOf: url),
@@ -170,6 +177,24 @@ struct RuntimeState: Codable, Equatable {
             return .empty
         }
         return state
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case lastSwitchAt, notified, pauses
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        lastSwitchAt = try container.decodeIfPresent(Date.self, forKey: .lastSwitchAt)
+        notified = try container.decodeIfPresent([String: Date].self, forKey: .notified) ?? [:]
+        pauses = try container.decodeIfPresent([String: LinePause].self, forKey: .pauses) ?? [:]
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(lastSwitchAt, forKey: .lastSwitchAt)
+        try container.encode(notified, forKey: .notified)
+        try container.encode(pauses, forKey: .pauses)
     }
 
     func save(to url: URL) {

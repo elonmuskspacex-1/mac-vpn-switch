@@ -113,6 +113,7 @@ public final class Engine {
         let state = RuntimeState.load(from: paths.state)
         self.lastSwitchAt = state.lastSwitchAt
         self.notified = state.notified
+        self.pauses = state.pauses
         for sample in probeLog {
             probes[sample.client] = sample
         }
@@ -266,19 +267,14 @@ public final class Engine {
         if env["HUANXIAN_FORBID_SWITCH"] == "1" { return "禁止切换" }
         if let refusal = ClientManage.launchRefusal(id) { return refusal }
         guard let appControl else { return "当前环境不能启动客户端" }
-        var last = ""
-        for _ in 0..<2 {
-            if lifeCancel { return "已取消" }
-            let result = appControl.launch(clientID: id)
-            if result.code == 126 { return "禁止切换" }
-            if result.code != 0 {
-                last = "启动失败：\(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))"
-                continue
-            }
-            if waitUntil(id, running: true, timeout: 6) { return "已启动\(label(id))" }
-            last = "已发出启动，进程尚未起来"
+        if lifeCancel { return "已取消" }
+        let result = appControl.launch(clientID: id)
+        if result.code == 126 { return "禁止切换" }
+        if result.code != 0 {
+            return "启动失败：\(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))"
         }
-        return last + "。已停止重试。"
+        if waitUntil(id, running: true, timeout: 6) { return "已启动\(label(id))" }
+        return "已发出启动，进程尚未起来。已停止重试。"
     }
 
     private func quitHolding(_ id: String) -> String {
@@ -1226,6 +1222,7 @@ public final class Engine {
             consecutiveDown += 1
         }
         if !summary.detail.isEmpty { lastOutput = summary.detail }
+        saveStateUnlocked()
         let record = DetectRecord(at: clock(), active: summary.id, healthy: healthy)
         detectLog.append(record)
         if detectLog.count > JSONLFile.maxCount {
@@ -1325,7 +1322,7 @@ public final class Engine {
     }
 
     private func saveStateUnlocked() {
-        RuntimeState(lastSwitchAt: lastSwitchAt, notified: notified).save(to: paths.state)
+        RuntimeState(lastSwitchAt: lastSwitchAt, notified: notified, pauses: pauses).save(to: paths.state)
     }
 
     private func saveConfigUnlocked() {
@@ -1470,7 +1467,18 @@ public final class Engine {
     }
 
     public func unpause(clientID: String) {
-        withLock { pauses[clientID] = LinePause() }
+        withLock {
+            pauses[clientID] = LinePause()
+            saveStateUnlocked()
+        }
+    }
+
+    /// Explicit user pause. The 30 minute recovery probe will not clear this.
+    public func pauseManually(clientID: String) {
+        withLock {
+            pauses[clientID] = PausePolicy.manual("用户暂停")
+            saveStateUnlocked()
+        }
     }
 
     public func pauseState(clientID: String) -> LinePause {
@@ -1524,7 +1532,8 @@ public final class Engine {
             guard (1...65535).contains(spec.proxyPort) else { continue }
             let last = withLock { lastSiteCheck[client.id] }
             let pause = withLock { pauses[client.id] ?? LinePause() }
-            if !PausePolicy.shouldProbe(state: pause, now: now, force: force) { continue }
+            if pause.manual { continue }
+            if pause.paused && !PausePolicy.shouldProbe(state: pause, now: now, force: false) { continue }
             if HealthPolicy.due(
                 isCurrent: client.id == currentID,
                 lastCheck: last,
@@ -1577,19 +1586,40 @@ public final class Engine {
                     now: now
                 )
             }
+            let pausedBefore = Set(pauses.filter { $0.value.paused && !$0.value.manual }.map(\.key))
             for client in enabled where grouped[client.id] == nil {
+                let pause = pauses[client.id] ?? LinePause()
+                if pause.manual { continue }
+                if pause.paused {
+                    if PausePolicy.shouldProbe(state: pause, now: now, force: false) {
+                        pauses[client.id] = PausePolicy.record(
+                            failed: true,
+                            reason: "没有可探测的端口，未改系统代理",
+                            state: pause,
+                            now: now
+                        )
+                    }
+                    continue
+                }
                 if let observation = observations[client.id], Self.hardFailure(observation) {
                     pauses[client.id] = PausePolicy.record(
                         failed: true,
                         reason: observation.error ?? "客户端未连接",
-                        state: pauses[client.id] ?? LinePause(),
+                        state: pause,
                         now: now
                     )
                 }
             }
+            saveStateUnlocked()
             let cards = latestCardsUnlocked()
             let current = cards.first { $0.key.clientID == currentID && $0.key.node == nil }
-            let backups = cards.filter { $0.key != current?.key && pauses[$0.key.clientID]?.paused != true }
+            let currentHealthy = (current?.score ?? 0) >= 60
+            let backups = cards.filter { card in
+                let id = card.key.clientID
+                if pauses[id]?.paused == true { return false }
+                if currentHealthy && pausedBefore.contains(id) { return false }
+                return card.key != current?.key
+            }
             if let current, let best = ScoreRules.rank(backups).first, current.score + 30 <= best.score {
                 if gapSince == nil { gapSince = now }
             } else {

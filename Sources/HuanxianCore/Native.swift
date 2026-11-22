@@ -627,41 +627,81 @@ public struct LinePause: Codable, Equatable {
     public var paused: Bool
     public var reason: String
     public var nextProbeAt: Date?
+    /// User turned this off. The 30 minute recovery probe must not bring it back.
+    public var manual: Bool
 
-    public init(failures: Int = 0, paused: Bool = false, reason: String = "", nextProbeAt: Date? = nil) {
+    public init(failures: Int = 0, paused: Bool = false, reason: String = "", nextProbeAt: Date? = nil, manual: Bool = false) {
         self.failures = failures
         self.paused = paused
         self.reason = reason
         self.nextProbeAt = nextProbeAt
+        self.manual = manual
     }
 
     public var banner: String {
-        paused ? "已暂停（\(failures) 次失败）\(reason.isEmpty ? "" : "：\(reason)")" : ""
+        if manual && paused { return "已手动暂停" }
+        return paused ? "已暂停（\(failures) 次失败）\(reason.isEmpty ? "" : "：\(reason)")" : ""
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case failures, paused, reason, nextProbeAt, manual
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        failures = try container.decodeIfPresent(Int.self, forKey: .failures) ?? 0
+        paused = try container.decodeIfPresent(Bool.self, forKey: .paused) ?? false
+        reason = try container.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        nextProbeAt = try container.decodeIfPresent(Date.self, forKey: .nextProbeAt)
+        manual = try container.decodeIfPresent(Bool.self, forKey: .manual) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(failures, forKey: .failures)
+        try container.encode(paused, forKey: .paused)
+        try container.encode(reason, forKey: .reason)
+        try container.encodeIfPresent(nextProbeAt, forKey: .nextProbeAt)
+        try container.encode(manual, forKey: .manual)
     }
 }
 
 public enum PausePolicy {
     public static let strike = 3
-    public static let cap: TimeInterval = 30 * 60
+    /// One cheap recovery probe this long after a failure pause. Not the health-check interval.
+    public static let recoveryInterval: TimeInterval = 30 * 60
+
+    public static func manual(_ reason: String) -> LinePause {
+        LinePause(failures: 0, paused: true, reason: reason, nextProbeAt: nil, manual: true)
+    }
 
     public static func record(failed: Bool, reason: String, state: LinePause, now: Date) -> LinePause {
+        if state.manual { return state }
         if !failed {
             return LinePause()
         }
+        if state.paused {
+            var copy = state
+            copy.reason = reason
+            copy.nextProbeAt = now.addingTimeInterval(recoveryInterval)
+            return copy
+        }
         let count = state.failures + 1
         let paused = count >= strike
-        let step = min(cap, 300.0 * pow(2.0, Double(max(0, count - strike))))
         return LinePause(
             failures: count,
             paused: paused,
             reason: reason,
-            nextProbeAt: paused ? now.addingTimeInterval(step) : nil
+            nextProbeAt: paused ? now.addingTimeInterval(recoveryInterval) : nil
         )
     }
 
+    /// `force` does not wake a paused line early. An overdue pause is probed once, then waits another 30 minutes.
     public static func shouldProbe(state: LinePause, now: Date, force: Bool) -> Bool {
-        if force || !state.paused { return true }
-        guard let next = state.nextProbeAt else { return true }
+        if state.manual { return false }
+        if !state.paused { return true }
+        _ = force
+        guard let next = state.nextProbeAt else { return false }
         return now >= next
     }
 }
