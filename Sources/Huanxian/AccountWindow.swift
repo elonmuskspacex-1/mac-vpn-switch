@@ -111,7 +111,8 @@ final class AccountWindowController: NSObject {
     }
 
     private func sharedRow(_ item: SharedSubscriptionPublic) -> NSView {
-        let title = NSTextField(labelWithString: "\(item.label)  \(item.mask)  \(item.nodes) 个节点  \(item.remaining)  \(item.expire)")
+        let notice = item.notice.isEmpty ? "" : "  \(item.notice)"
+        let title = NSTextField(labelWithString: "\(item.label)  \(item.mask)  \(item.nodes) 个节点  \(item.remaining)  \(item.expire)\(notice)")
         let clash = NSButton(checkboxWithTitle: "mihomo", target: nil, action: nil)
         clash.identifier = NSUserInterfaceItemIdentifier("shared-\(item.id)-clash")
         clash.state = item.clients.contains("clash") ? .on : .off

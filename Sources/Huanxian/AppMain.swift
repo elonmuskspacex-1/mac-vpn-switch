@@ -52,7 +52,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             login: AccessibilityLoginFiller(),
             native: DarwinNativeControl(),
             fetcher: DirectSubscriptionFetcher(),
-            links: WorkspaceLinkOpener()
+            links: WorkspaceLinkOpener(),
+            clashPictures: ClashAPIController()
         )
         windowController = MainWindowController()
         super.init()

@@ -41,8 +41,9 @@ public struct SubscriptionStats: Codable, Equatable {
     public var download: Int64?
     public var total: Int64?
     public var expire: Int64?
+    public var notice: String
 
-    public init(id: String, format: String, nodes: Int, upload: Int64?, download: Int64?, total: Int64?, expire: Int64?) {
+    public init(id: String, format: String, nodes: Int, upload: Int64?, download: Int64?, total: Int64?, expire: Int64?, notice: String = "") {
         self.id = id
         self.format = format
         self.nodes = nodes
@@ -50,6 +51,7 @@ public struct SubscriptionStats: Codable, Equatable {
         self.download = download
         self.total = total
         self.expire = expire
+        self.notice = notice
     }
 }
 
@@ -61,8 +63,9 @@ public struct SharedSubscriptionPublic: Codable, Equatable {
     public var nodes: Int
     public var remaining: String
     public var expire: String
+    public var notice: String
 
-    public init(id: String, label: String, mask: String, clients: [String], nodes: Int, remaining: String, expire: String) {
+    public init(id: String, label: String, mask: String, clients: [String], nodes: Int, remaining: String, expire: String, notice: String = "") {
         self.id = id
         self.label = label
         self.mask = mask
@@ -70,6 +73,7 @@ public struct SharedSubscriptionPublic: Codable, Equatable {
         self.nodes = nodes
         self.remaining = remaining
         self.expire = expire
+        self.notice = notice
     }
 }
 
@@ -167,7 +171,8 @@ public enum SharedSubscriptionBook {
                 clients: row.clients,
                 nodes: stat?.nodes ?? 0,
                 remaining: SubscriptionText.remaining(upload: stat?.upload, download: stat?.download, total: stat?.total),
-                expire: SubscriptionText.expire(stat?.expire)
+                expire: SubscriptionText.expire(stat?.expire),
+                notice: stat?.notice ?? ""
             )
         }
     }
@@ -193,6 +198,13 @@ public enum SharedSubscriptionBook {
     }
 }
 
+public enum SubscriptionNodes {
+    public static func isAnnouncement(_ name: String) -> Bool {
+        let keys = ["套餐到期", "剩余流量", "关站", "公告", "到期时间", "流量已用", "流量用完", "官网地址", "套餐已到期", "距离下次", "重置日期", "流量剩余"]
+        return keys.contains { name.contains($0) }
+    }
+}
+
 public enum SubscriptionText {
     private static let schemes = ["ss://", "ssr://", "vmess://", "vless://", "trojan://", "hysteria2://", "hysteria://", "hy2://", "tuic://", "anytls://"]
 
@@ -206,7 +218,8 @@ public enum SubscriptionText {
             upload: info.upload,
             download: info.download,
             total: info.total,
-            expire: info.expire
+            expire: info.expire,
+            notice: groupNotices(body).joined(separator: " ")
         )
     }
 
@@ -265,7 +278,11 @@ public enum SubscriptionText {
             if inProxies && indent <= headerIndent && trimmed.hasSuffix(":") && !trimmed.hasPrefix("-") {
                 inProxies = false
             }
-            if inProxies && trimmed.hasPrefix("-") { count += 1 }
+            if inProxies && trimmed.hasPrefix("-") {
+                let name = nodeName(trimmed)
+                if let name, SubscriptionNodes.isAnnouncement(name) { continue }
+                count += 1
+            }
         }
         return saw ? count : nil
     }
@@ -273,10 +290,83 @@ public enum SubscriptionText {
     private static func linkCount(_ body: String) -> Int? {
         var count = 0
         for raw in body.split(whereSeparator: \.isNewline) {
-            let trimmed = String(raw).trimmingCharacters(in: .whitespaces).lowercased()
-            if schemes.contains(where: { trimmed.hasPrefix($0) }) { count += 1 }
+            let trimmed = String(raw).trimmingCharacters(in: .whitespaces)
+            let lower = trimmed.lowercased()
+            guard schemes.contains(where: { lower.hasPrefix($0) }) else { continue }
+            if let name = linkRemark(trimmed), SubscriptionNodes.isAnnouncement(name) { continue }
+            count += 1
         }
         return count > 0 ? count : nil
+    }
+
+    private static func nodeName(_ line: String) -> String? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard let range = trimmed.range(of: "name:") else { return nil }
+        var value = trimmed[range.upperBound...].trimmingCharacters(in: .whitespaces)
+        if value.hasPrefix("\"") || value.hasPrefix("'") {
+            let quote = value.removeFirst()
+            if let end = value.firstIndex(of: quote) { value = String(value[..<end]) }
+        } else if let comma = value.firstIndex(of: ",") {
+            value = String(value[..<comma]).trimmingCharacters(in: .whitespaces)
+        }
+        return value.isEmpty ? nil : value
+    }
+
+    private static func linkRemark(_ line: String) -> String? {
+        guard let hash = line.lastIndex(of: "#") else { return nil }
+        let raw = String(line[line.index(after: hash)...])
+        return raw.removingPercentEncoding ?? raw
+    }
+
+    private static func groupNotices(_ body: String) -> [String] {
+        let names = proxyNames(body).filter { !SubscriptionNodes.isAnnouncement($0) }
+        var notices: [String] = []
+        var inGroups = false
+        var group: String?
+        for raw in body.split(whereSeparator: \.isNewline) {
+            let line = String(raw)
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let indent = line.prefix { $0 == " " }.count
+            if trimmed == "proxy-groups:" && indent == 0 {
+                inGroups = true
+                continue
+            }
+            if inGroups && indent == 0 && trimmed.hasSuffix(":") && !trimmed.hasPrefix("-") { inGroups = false }
+            guard inGroups else { continue }
+            if trimmed.hasPrefix("-") {
+                group = nodeName(trimmed)
+            }
+            guard trimmed.hasPrefix("filter:") else { continue }
+            var pattern = String(trimmed.dropFirst("filter:".count)).trimmingCharacters(in: .whitespaces)
+            if pattern.hasPrefix("\"") || pattern.hasPrefix("'") {
+                let quote = pattern.removeFirst()
+                if let end = pattern.firstIndex(of: quote) { pattern = String(pattern[..<end]) }
+            }
+            guard let expression = try? NSRegularExpression(pattern: pattern) else { continue }
+            let matched = names.contains { name in
+                let range = NSRange(name.startIndex..., in: name)
+                return expression.firstMatch(in: name, range: range) != nil
+            }
+            if !matched {
+                notices.append("代理组「\(group ?? "未命名")」的筛选没有匹配到节点")
+            }
+        }
+        return notices
+    }
+
+    private static func proxyNames(_ body: String) -> [String] {
+        var inProxies = false
+        var names: [String] = []
+        for raw in body.split(whereSeparator: \.isNewline) {
+            let line = String(raw)
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let indent = line.prefix { $0 == " " }.count
+            if trimmed == "proxies:" && indent == 0 { inProxies = true; continue }
+            if inProxies && indent == 0 && trimmed.hasSuffix(":") && !trimmed.hasPrefix("-") { inProxies = false }
+            guard inProxies, trimmed.hasPrefix("-"), let name = nodeName(trimmed) else { continue }
+            names.append(name)
+        }
+        return names
     }
 
     private static func decodeBase64(_ body: String) -> String? {

@@ -21,6 +21,63 @@ final class NativeModeTests: XCTestCase {
         let text = try String(contentsOf: url, encoding: .utf8)
         XCTAssertTrue(text.contains("future-box"))
         XCTAssertFalse(text.contains("vpn_ctl.sh"))
+        let backup = try String(contentsOf: url.appendingPathExtension("huanxian-backup"), encoding: .utf8)
+        XCTAssertTrue(backup.contains("vpn_ctl.sh"))
+    }
+
+    func testTunRouteIsCurrentAndOwnTunnelIsNotForeign() {
+        let ifconfig = """
+        utun6: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1500
+        \tinet 198.18.0.1 --> 198.18.0.1 netmask 0xffffff00
+        en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+        \tinet 192.168.1.8 netmask 0xffffff00 broadcast 192.168.1.255
+        """
+        let tuns = IfconfigText.tuns(from: ifconfig)
+        XCTAssertEqual(tuns.map(\.address), ["198.18.0.1"])
+        XCTAssertEqual(tuns.map(\.prefix), [24])
+        XCTAssertEqual(RouteText.defaultInterface(from: "interface: utun6\n"), "utun6")
+        let system = SystemView(
+            listeners: [
+                PortListener(port: 1082, process: "MacPacket"),
+                PortListener(port: 7890, process: "mihomo"),
+                PortListener(port: 9090, process: "mihomo"),
+            ],
+            processes: ["MacPacketTunnel", "mihomo", "jilianyunCore"],
+            tunAddresses: tuns.map(\.address),
+            defaultInterface: "utun6",
+            tunCIDRs: tuns.map { "\($0.address)/\($0.prefix)" }
+        )
+        let picture = ClashJSON.picture(
+            proxiesJSON: #"{"proxies":{"GLOBAL":{"type":"Selector","all":[],"now":"DIRECT"}}}"#,
+            providersJSON: #"{"providers":{"sub":{"note":"EOF"}}}"#,
+            delayStatus: 404
+        )
+        let rows = NativeLogic.observe(clients: ClientCatalog.defaults(vpnCtlPath: ""), system: system, clash: picture)
+        let rocket = rows.first { $0.id == "shadowrocket" }
+        XCTAssertEqual(rocket?.isCurrent, true)
+        XCTAssertFalse(rocket?.error?.contains("占用") == true)
+        XCTAssertTrue(rocket?.error?.contains("重叠") == true)
+        XCTAssertTrue(rows.first { $0.id == "clash" }?.error?.contains("没有可用节点") == true)
+        XCTAssertTrue(rows.first { $0.id == "clash" }?.error?.contains("筛选没有匹配到节点") == true)
+        XCTAssertTrue(rows.first { $0.id == "jilianyun" }?.error?.contains("客户端未连接") == true)
+        XCTAssertNotEqual(CurrentLine.resolve(observations: Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) }), clients: ClientCatalog.defaults(vpnCtlPath: "")).id, "")
+    }
+
+    func testReadOnlyDetectDoesNotRewriteClients() throws {
+        let dir = makeTempDir()
+        let paths = AppPaths(root: dir)
+        let raw = """
+        [{"id":"clash","label":"mihomo","proxyPort":7890,"protocol":"http","apiPort":9090,"enabled":true,"order":0,"mode":"vpn_ctl","scriptPath":"/tmp/vpn_ctl.sh"}]
+        """
+        try raw.write(to: paths.clients, atomically: true, encoding: .utf8)
+        let result = CLIMain.run(["detect"], paths: paths, env: [:])
+        XCTAssertFalse(result.body.contains("switch"))
+        XCTAssertEqual(try String(contentsOf: paths.clients, encoding: .utf8), raw)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.clients.appendingPathExtension("huanxian-backup").path))
+        let migrated = ClientCatalog.loadOrCreate(at: paths.clients, vpnCtlPath: "/tmp/vpn_ctl.sh")
+        XCTAssertEqual(migrated.first?.mode, .native)
+        let backup = try String(contentsOf: paths.clients.appendingPathExtension("huanxian-backup"), encoding: .utf8)
+        XCTAssertTrue(backup.contains("vpn_ctl.sh"))
     }
 
     func testClashEmptyProviderAndPortOwner() {

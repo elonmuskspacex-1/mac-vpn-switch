@@ -14,6 +14,7 @@ public final class Engine {
     private let native: NativeControlling
     private let fetcher: SubscriptionFetching?
     private let links: LinkOpening?
+    private let clashPictures: ClashPicturing?
     private let lock = NSLock()
     private let op = NSLock()
 
@@ -64,7 +65,8 @@ public final class Engine {
         login: LoginFilling? = nil,
         native: NativeControlling? = nil,
         fetcher: SubscriptionFetching? = nil,
-        links: LinkOpening? = nil
+        links: LinkOpening? = nil,
+        clashPictures: ClashPicturing? = nil
     ) {
         self.scripts = scripts
         self.prober = prober
@@ -79,6 +81,7 @@ public final class Engine {
         self.native = native ?? EmptyNative()
         self.fetcher = fetcher
         self.links = links
+        self.clashPictures = clashPictures
         FileStore.ensureDirectory(paths.root)
         let scriptPath = vpnCtlPath ?? CtlPath.resolve(env: self.env, home: NSHomeDirectory())
         self.clients = ClientCatalog.loadOrCreate(at: paths.clients, vpnCtlPath: scriptPath)
@@ -351,14 +354,25 @@ public final class Engine {
     private func detectAllHoldingOp() -> [AppEvent] {
         let rows = withLock { clients }
         let timeout = withLock { config.scriptTimeoutSeconds }
+        let system = native.readSystem()
+        let picture = clashPicture(for: rows, system: system)
         let found = CatalogDetector.detect(
             clients: rows,
             scripts: scripts,
             timeout: timeout,
-            system: native.readSystem(),
-            clash: nil
+            system: system,
+            clash: picture
         )
         return withLock { applyObservations(found) }
+    }
+
+    private func clashPicture(for rows: [ClientSpec], system: SystemView) -> ClashPicture? {
+        guard let clash = rows.first(where: { $0.id == "clash" && $0.enabled }), let port = clash.apiPort else { return nil }
+        if system.listener(port: port) == nil {
+            if system.listener(port: clash.proxyPort) != nil { return .unavailable }
+            return nil
+        }
+        return clashPictures?.picture(port: port)
     }
 
     private func autoHoldingOp() -> [AppEvent] {
@@ -1042,12 +1056,13 @@ public final class Engine {
             return "拉取失败。\(error)"
         }
         var stats = SubscriptionText.summarize(body: fetched.body, userInfo: fetched.userInfo)
-        stats = SubscriptionStats(id: id, format: stats.format, nodes: stats.nodes, upload: stats.upload, download: stats.download, total: stats.total, expire: stats.expire)
+        stats = SubscriptionStats(id: id, format: stats.format, nodes: stats.nodes, upload: stats.upload, download: stats.download, total: stats.total, expire: stats.expire, notice: stats.notice)
         var stored = loadStats()
         stored.removeAll { $0.id == id }
         stored.append(stats)
         saveStats(stored)
-        return "\(row.label)：\(stats.nodes) 个节点，\(SubscriptionText.remaining(upload: stats.upload, download: stats.download, total: stats.total))，\(SubscriptionText.expire(stats.expire))"
+        let notice = stats.notice.isEmpty ? "" : " \(stats.notice)"
+        return "\(row.label)：\(stats.nodes) 个节点，\(SubscriptionText.remaining(upload: stats.upload, download: stats.download, total: stats.total))，\(SubscriptionText.expire(stats.expire))\(notice)"
     }
 
     public func previewSharedImport(id: String) -> ImportPreview? {

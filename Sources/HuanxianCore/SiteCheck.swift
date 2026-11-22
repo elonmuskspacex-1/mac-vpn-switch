@@ -99,8 +99,13 @@ public final class ClashAPIController {
         URLSession.shared.dataTask(with: request) { data, response, error in
             if let error {
                 box.message = error.localizedDescription
-            } else if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                box.message = "mihomo API HTTP \(http.statusCode)"
+            } else if let http = response as? HTTPURLResponse {
+                box.status = http.statusCode
+                if !(200...299).contains(http.statusCode) {
+                    box.message = "mihomo API HTTP \(http.statusCode)"
+                } else {
+                    box.data = data ?? Data()
+                }
             } else {
                 box.data = data ?? Data()
             }
@@ -109,7 +114,51 @@ public final class ClashAPIController {
         _ = semaphore.wait(timeout: .now() + 6)
         return (box.data, box.data == nil ? (box.message ?? "mihomo API 没有响应") : nil)
     }
+
+    /// Read-only snapshot of `/proxies`. Does not select a node.
+    public func picture(port: Int) -> ClashPicture {
+        guard (1...65535).contains(port) else { return .unavailable }
+        let secret = Self.storedSecret()
+        let proxies = get(port: port, path: "/proxies", secret: secret)
+        guard let data = proxies.data, let text = String(data: data, encoding: .utf8), !text.isEmpty else {
+            return .unavailable
+        }
+        let providers = get(port: port, path: "/providers/proxies", secret: secret)
+        let providerText = providers.data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        let delay = httpStatus(port: port, path: "/proxies/GLOBAL/delay?timeout=1&url=http://www.gstatic.com/generate_204", secret: secret)
+        return ClashJSON.picture(proxiesJSON: text, providersJSON: providerText, delayStatus: delay)
+    }
+
+    private func httpStatus(port: Int, path: String, secret: String?) -> Int {
+        guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else { return 0 }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 3
+        if let secret, !secret.isEmpty {
+            request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+        }
+        let semaphore = DispatchSemaphore(value: 0)
+        let box = ResultBox()
+        URLSession.shared.dataTask(with: request) { _, response, _ in
+            box.status = (response as? HTTPURLResponse)?.statusCode
+            semaphore.signal()
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 4)
+        return box.status ?? 0
+    }
+
+    private static func storedSecret() -> String? {
+        let env = ProcessInfo.processInfo.environment["HUANXIAN_CLASH_API_SECRET"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let env, !env.isEmpty { return env }
+        let file = AppPaths.production().root.appendingPathComponent("clash.secret")
+        let text = (try? String(contentsOf: file, encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (text?.isEmpty == false) ? text : nil
+    }
 }
+
+extension ClashAPIController: ClashPicturing {}
 
 private final class ResultBox {
     var data: Data?

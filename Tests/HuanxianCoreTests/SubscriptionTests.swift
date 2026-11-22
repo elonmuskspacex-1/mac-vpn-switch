@@ -36,6 +36,27 @@ final class SubscriptionTests: XCTestCase {
         let payload = link?.dropFirst("shadowrocket://add/sub://".count).split(separator: "?").first.map(String.init) ?? ""
         let opened = String(data: Data(base64Encoded: payload) ?? Data(), encoding: .utf8)
         XCTAssertEqual(opened, "https://example.test/fixture-marker")
+        let body = """
+        proxies:
+          - name: 香港 01
+            type: vless
+          - name: 套餐到期
+            type: vless
+          - name: 剩余流量
+            type: vless
+          - name: 关站公告
+            type: vless
+        proxy-groups:
+          - name: 自动选择
+            type: url-test
+            filter: "美国|日本"
+        """
+        let counted = SubscriptionText.summarize(body: body, userInfo: "")
+        XCTAssertEqual(counted.nodes, 1)
+        XCTAssertTrue(counted.notice.contains("自动选择"))
+        XCTAssertTrue(counted.notice.contains("没有匹配到节点"))
+        let links = "vless://node@example.test:443#香港\nvless://node@example.test:443#套餐到期\n"
+        XCTAssertEqual(SubscriptionText.summarize(body: Data(links.utf8).base64EncodedString(), userInfo: "").nodes, 1)
     }
 
     func testSharedSubscriptionStaysOutOfAPIAndSkipsUnsupportedClients() throws {

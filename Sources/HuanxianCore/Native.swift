@@ -23,6 +23,10 @@ public struct SystemView: Equatable {
     public var listeners: [PortListener]
     public var processes: [String]
     public var tunAddresses: [String]
+    /// Interface that owns the default route, such as `utun6`. Empty when it is not a tunnel.
+    public var defaultInterface: String
+    /// `198.18.0.1/24` style prefixes collected from utun interfaces.
+    public var tunCIDRs: [String]
 
     public init(
         httpEnabled: Bool = false,
@@ -36,7 +40,9 @@ public struct SystemView: Equatable {
         socksPort: Int = 0,
         listeners: [PortListener] = [],
         processes: [String] = [],
-        tunAddresses: [String] = []
+        tunAddresses: [String] = [],
+        defaultInterface: String = "",
+        tunCIDRs: [String] = []
     ) {
         self.httpEnabled = httpEnabled
         self.httpHost = httpHost
@@ -50,6 +56,8 @@ public struct SystemView: Equatable {
         self.listeners = listeners
         self.processes = processes
         self.tunAddresses = tunAddresses
+        self.defaultInterface = defaultInterface
+        self.tunCIDRs = tunCIDRs
     }
 
     public func listener(port: Int) -> String? {
@@ -64,14 +72,16 @@ public struct ClashPicture: Equatable {
     public var alive: Int
     public var providerNote: String
     public var delayMissing: Bool
+    public var emptyGroups: [String]
 
-    public init(apiUp: Bool, selectors: Int, nodes: Int, alive: Int, providerNote: String, delayMissing: Bool) {
+    public init(apiUp: Bool, selectors: Int, nodes: Int, alive: Int, providerNote: String, delayMissing: Bool, emptyGroups: [String] = []) {
         self.apiUp = apiUp
         self.selectors = selectors
         self.nodes = nodes
         self.alive = alive
         self.providerNote = providerNote
         self.delayMissing = delayMissing
+        self.emptyGroups = emptyGroups
     }
 
     public static let unavailable = ClashPicture(apiUp: false, selectors: 0, nodes: 0, alive: 0, providerNote: "", delayMissing: false)
@@ -84,14 +94,19 @@ public enum ClashJSON {
         var selectors = 0
         var nodes = 0
         var alive = 0
+        var emptyGroups: [String] = []
         if let data = proxiesJSON.data(using: .utf8),
            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let proxies = root["proxies"] as? [String: Any] {
-            for (_, value) in proxies {
+            for (name, value) in proxies {
                 guard let info = value as? [String: Any] else { continue }
                 let type = info["type"] as? String ?? ""
-                if type == "Selector" || type == "URLTest" || type == "Fallback" { selectors += 1 }
-                if !metaTypes.contains(type) && !type.isEmpty {
+                if type == "Selector" || type == "URLTest" || type == "Fallback" {
+                    selectors += 1
+                    let all = info["all"] as? [String] ?? []
+                    if all.isEmpty { emptyGroups.append(name) }
+                }
+                if !metaTypes.contains(type) && !type.isEmpty && !SubscriptionNodes.isAnnouncement(name) {
                     nodes += 1
                     if info["alive"] as? Bool == true { alive += 1 }
                 }
@@ -105,7 +120,8 @@ public enum ClashJSON {
             nodes: nodes,
             alive: alive,
             providerNote: note,
-            delayMissing: delayStatus == 404
+            delayMissing: delayStatus == 404,
+            emptyGroups: emptyGroups
         )
     }
 }
@@ -137,6 +153,71 @@ public enum NetworksetupText {
             if parts.count == 2, parts[0].lowercased() == key { return parts[1] }
         }
         return ""
+    }
+}
+
+public struct TunAddress: Equatable {
+    public var interfaceName: String
+    public var address: String
+    public var prefix: Int
+
+    public init(interfaceName: String, address: String, prefix: Int) {
+        self.interfaceName = interfaceName
+        self.address = address
+        self.prefix = prefix
+    }
+}
+
+public enum IfconfigText {
+    public static func tuns(from text: String) -> [TunAddress] {
+        var found: [TunAddress] = []
+        var interfaceName = ""
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let line = String(raw)
+            if !line.hasPrefix("\t") && !line.hasPrefix(" ") {
+                interfaceName = line.split(separator: ":").first.map(String.init) ?? ""
+                continue
+            }
+            guard interfaceName.lowercased().hasPrefix("utun") else { continue }
+            let fields = line.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard let inet = fields.firstIndex(of: "inet"), inet + 1 < fields.count else { continue }
+            let address = fields[inet + 1]
+            let prefix = netmaskPrefix(fields)
+            found.append(TunAddress(interfaceName: interfaceName, address: address, prefix: prefix))
+        }
+        return found
+    }
+
+    private static func netmaskPrefix(_ fields: [String]) -> Int {
+        guard let index = fields.firstIndex(of: "netmask"), index + 1 < fields.count else { return 32 }
+        let raw = fields[index + 1]
+        if raw.contains(".") {
+            let bits = raw.split(separator: ".").compactMap { UInt8($0) }.map { $0.nonzeroBitCount }.reduce(0, +)
+            return bits == 0 ? 32 : bits
+        }
+        let hex = raw.hasPrefix("0x") ? String(raw.dropFirst(2)) : raw
+        guard let value = UInt32(hex, radix: 16) else { return 32 }
+        let bits = value.nonzeroBitCount
+        return bits == 0 ? 32 : bits
+    }
+}
+
+public enum RouteText {
+    public static func defaultInterface(from text: String) -> String {
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let parts = String(raw).split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2, parts[0].lowercased() == "interface" { return parts[1] }
+        }
+        return ""
+    }
+}
+
+public enum ProcessText {
+    public static func names(from text: String) -> [String] {
+        text.split(whereSeparator: \.isNewline).map { line in
+            let raw = String(line).trimmingCharacters(in: .whitespaces)
+            return raw.split(separator: "/").last.map(String.init) ?? raw
+        }.filter { !$0.isEmpty }
     }
 }
 
@@ -198,14 +279,18 @@ public enum NativeLogic {
         guard picture.apiUp else {
             return portOpen ? "端口已开，但 9090 控制器没有响应" : ""
         }
+        var extra = ""
+        if !picture.emptyGroups.isEmpty {
+            extra = "。代理组 \(picture.emptyGroups.joined(separator: "、")) 的筛选没有匹配到节点"
+        }
         if picture.nodes == 0 || picture.alive == 0 {
             let why = picture.providerNote.isEmpty ? "订阅里没有可用节点" : "订阅刷新失败（\(picture.providerNote)）"
             var text = portOpen ? "端口已开，但没有可用节点。\(why)" : why
             if picture.delayMissing { text += "。delay 接口返回 404，改用端口和订阅状态判断" }
-            return text
+            return text + extra
         }
-        if picture.delayMissing { return "delay 接口返回 404，改用端口和订阅状态判断" }
-        return ""
+        if picture.delayMissing { return "delay 接口返回 404，改用端口和订阅状态判断" + extra }
+        return extra.isEmpty ? "" : String(extra.dropFirst())
     }
 
     private static func isCurrent(_ client: ClientSpec, _ system: SystemView) -> Bool {
@@ -219,8 +304,24 @@ public enum NativeLogic {
             if system.socksEnabled && loopback.contains(system.socksHost) && system.socksPort == client.proxyPort {
                 return true
             }
-            return client.id == "shadowrocket" && tunActive(system) && !otherProxy(system, except: client.proxyPort)
+            return client.id == "shadowrocket" && tunRouteIsCurrent(system)
         }
+    }
+
+    /// Shadowrocket's packet tunnel keeps the system proxy off and sends traffic through utun.
+    private static func tunRouteIsCurrent(_ system: SystemView) -> Bool {
+        guard system.defaultInterface.lowercased().hasPrefix("utun") else { return false }
+        guard !system.httpEnabled && !system.httpsEnabled && !system.socksEnabled else { return false }
+        let fakeIP = system.tunAddresses.contains { $0 == "198.18.0.1" || $0.hasPrefix("198.18.0.") }
+        guard fakeIP else { return false }
+        let extensionUp = processRunning(ClientSpec(
+            id: "shadowrocket", label: "", proxyPort: 1082, proxyProtocol: .socks,
+            apiPort: nil, enabled: true, order: 0, mode: .native, scriptPath: ""
+        ), system) || expectedOwner(
+            ClientSpec(id: "shadowrocket", label: "", proxyPort: 1082, proxyProtocol: .socks, apiPort: nil, enabled: true, order: 0, mode: .native, scriptPath: ""),
+            system.listener(port: 1082) ?? ""
+        )
+        return extensionUp
     }
 
     private static func otherProxy(_ system: SystemView, except port: Int) -> Bool {
@@ -256,7 +357,7 @@ public enum NativeLogic {
 
     private static func expectedNames(_ client: ClientSpec) -> [String] {
         switch client.id {
-        case "shadowrocket": return ["shadowrocket"]
+        case "shadowrocket": return ["shadowrocket", "macpacket"]
         case "clash": return ["mihomo", "clash"]
         case "jilianyun": return ["jilianyun", "极连云"]
         default: return [client.id.lowercased()]
@@ -308,6 +409,10 @@ public enum PausePolicy {
     }
 }
 
+public protocol ClashPicturing: AnyObject {
+    func picture(port: Int) -> ClashPicture
+}
+
 public protocol NativeControlling: AnyObject {
     func readSystem() -> SystemView
     func setProxy(port: Int, kind: ProxyProtocol) -> CtlResult
@@ -334,11 +439,15 @@ public final class DarwinNativeControl: NativeControlling {
     }
 
     public func readSystem() -> SystemView {
-        let service = NetworksetupText.services(from: run(["-listallnetworkservices"])).first ?? "Wi-Fi"
-        let web = run(["-getwebproxy", service])
-        let secure = run(["-getsecurewebproxy", service])
-        let socks = run(["-getsocksfirewallproxy", service])
+        let services = NetworksetupText.services(from: run(["-listallnetworkservices"]))
+        let service = services.first ?? "Wi-Fi"
+        let chosen = enabledService(from: services) ?? service
+        let web = run(["-getwebproxy", chosen])
+        let secure = run(["-getsecurewebproxy", chosen])
+        let socks = run(["-getsocksfirewallproxy", chosen])
         let lsof = runProgram("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"])
+        let tuns = IfconfigText.tuns(from: runProgram("/sbin/ifconfig", ["-a"]))
+        let names = ProcessText.names(from: runProgram("/bin/ps", ["-ax", "-o", "comm="]))
         return SystemView(
             httpEnabled: NetworksetupText.enabled(from: web),
             httpHost: NetworksetupText.server(from: web),
@@ -349,8 +458,24 @@ public final class DarwinNativeControl: NativeControlling {
             socksEnabled: NetworksetupText.enabled(from: socks),
             socksHost: NetworksetupText.server(from: socks),
             socksPort: NetworksetupText.port(from: socks),
-            listeners: LsofText.listeners(from: lsof)
+            listeners: LsofText.listeners(from: lsof),
+            processes: names,
+            tunAddresses: tuns.map(\.address),
+            defaultInterface: RouteText.defaultInterface(from: runProgram("/sbin/route", ["-n", "get", "default"])),
+            tunCIDRs: tuns.map { "\($0.address)/\($0.prefix)" }
         )
+    }
+
+    private func enabledService(from services: [String]) -> String? {
+        for service in services {
+            let web = run(["-getwebproxy", service])
+            let secure = run(["-getsecurewebproxy", service])
+            let socks = run(["-getsocksfirewallproxy", service])
+            if NetworksetupText.enabled(from: web) || NetworksetupText.enabled(from: secure) || NetworksetupText.enabled(from: socks) {
+                return service
+            }
+        }
+        return nil
     }
 
     public func setProxy(port: Int, kind: ProxyProtocol) -> CtlResult {

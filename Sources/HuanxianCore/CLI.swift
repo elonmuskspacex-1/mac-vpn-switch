@@ -144,7 +144,7 @@ public enum CLIMain {
 
     private static func detect(id: String?, paths: AppPaths, env: [String: String], scripts: ScriptRunning?) -> CLIResult {
         let vpn = CtlPath.resolve(env: env, home: NSHomeDirectory())
-        let clients = ClientCatalog.loadOrCreate(at: paths.clients, vpnCtlPath: vpn)
+        let clients = ClientCatalog.loadReadOnly(at: paths.clients, vpnCtlPath: vpn)
         let runner = scripts ?? ProcessScriptRunner(env: env)
         let timeout = AppConfig.load(from: paths.config).scriptTimeoutSeconds
         let rows = id == nil ? clients : clients.filter { $0.id == id }
@@ -255,7 +255,7 @@ public enum CLIMain {
 
     private static func localRead(_ command: CLICommand, paths: AppPaths, env: [String: String]) -> CLIResult {
         let vpn = CtlPath.resolve(env: env, home: NSHomeDirectory())
-        let clients = ClientCatalog.loadOrCreate(at: paths.clients, vpnCtlPath: vpn)
+        let clients = ClientCatalog.loadReadOnly(at: paths.clients, vpnCtlPath: vpn)
         switch command {
         case .status, .check:
             let found = CatalogDetector.detect(

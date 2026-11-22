@@ -161,11 +161,24 @@ public enum ClientCatalog {
         return (mapped, changed)
     }
 
+    /// Reads the list without creating or rewriting it. Migration is applied only in memory.
+    public static func loadReadOnly(at url: URL, vpnCtlPath: String) -> [ClientSpec] {
+        let loaded = load(from: url)
+        if loaded.exists { return migrateLegacy(loaded.clients).clients }
+        return defaults(vpnCtlPath: vpnCtlPath)
+    }
+
     public static func loadOrCreate(at url: URL, vpnCtlPath: String) -> [ClientSpec] {
         let loaded = load(from: url)
         if loaded.exists {
             let migrated = migrateLegacy(loaded.clients)
-            if migrated.changed { save(migrated.clients, to: url) }
+            if migrated.changed {
+                let backup = url.appendingPathExtension("huanxian-backup")
+                if !FileManager.default.fileExists(atPath: backup.path) {
+                    try? FileManager.default.copyItem(at: url, to: backup)
+                }
+                save(migrated.clients, to: url)
+            }
             return migrated.clients
         }
         let clients = defaults(vpnCtlPath: vpnCtlPath)
