@@ -27,6 +27,8 @@ public struct SystemView: Equatable {
     public var defaultInterface: String
     /// `198.18.0.1/24` style prefixes collected from utun interfaces.
     public var tunCIDRs: [String]
+    /// Full process command lines, used to find `mihomo -d`.
+    public var commandLines: [String]
 
     public init(
         httpEnabled: Bool = false,
@@ -42,7 +44,8 @@ public struct SystemView: Equatable {
         processes: [String] = [],
         tunAddresses: [String] = [],
         defaultInterface: String = "",
-        tunCIDRs: [String] = []
+        tunCIDRs: [String] = [],
+        commandLines: [String] = []
     ) {
         self.httpEnabled = httpEnabled
         self.httpHost = httpHost
@@ -58,6 +61,7 @@ public struct SystemView: Equatable {
         self.tunAddresses = tunAddresses
         self.defaultInterface = defaultInterface
         self.tunCIDRs = tunCIDRs
+        self.commandLines = commandLines
     }
 
     public func listener(port: Int) -> String? {
@@ -73,8 +77,9 @@ public struct ClashPicture: Equatable {
     public var providerNote: String
     public var delayMissing: Bool
     public var emptyGroups: [String]
+    public var unauthorized: Bool
 
-    public init(apiUp: Bool, selectors: Int, nodes: Int, alive: Int, providerNote: String, delayMissing: Bool, emptyGroups: [String] = []) {
+    public init(apiUp: Bool, selectors: Int, nodes: Int, alive: Int, providerNote: String, delayMissing: Bool, emptyGroups: [String] = [], unauthorized: Bool = false) {
         self.apiUp = apiUp
         self.selectors = selectors
         self.nodes = nodes
@@ -82,9 +87,11 @@ public struct ClashPicture: Equatable {
         self.providerNote = providerNote
         self.delayMissing = delayMissing
         self.emptyGroups = emptyGroups
+        self.unauthorized = unauthorized
     }
 
     public static let unavailable = ClashPicture(apiUp: false, selectors: 0, nodes: 0, alive: 0, providerNote: "", delayMissing: false)
+    public static let needsSecret = ClashPicture(apiUp: false, selectors: 0, nodes: 0, alive: 0, providerNote: "", delayMissing: false, unauthorized: true)
 }
 
 public enum ClashJSON {
@@ -276,6 +283,9 @@ public enum NativeLogic {
     }
 
     public static func clashDetail(portOpen: Bool, picture: ClashPicture) -> String {
+        if picture.unauthorized {
+            return portOpen ? "端口已开，但 9090 需要密钥" : "9090 需要密钥"
+        }
         guard picture.apiUp else {
             return portOpen ? "端口已开，但 9090 控制器没有响应" : ""
         }
@@ -410,7 +420,137 @@ public enum PausePolicy {
 }
 
 public protocol ClashPicturing: AnyObject {
-    func picture(port: Int) -> ClashPicture
+    func picture(port: Int, secret: String?) -> ClashPicture
+}
+
+public enum MihomoConfigText {
+    public struct Controller: Equatable {
+        public var port: Int
+        public var secret: String
+
+        public init(port: Int, secret: String) {
+            self.port = port
+            self.secret = secret
+        }
+    }
+
+    /// Reads only top-level `secret` and `external-controller`. Nested node fields are ignored.
+    public static func controller(in yaml: String) -> Controller {
+        var port = 0
+        var secret = ""
+        for raw in yaml.split(whereSeparator: \.isNewline) {
+            let line = String(raw)
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            let indent = line.prefix { $0 == " " || $0 == "\t" }.count
+            guard indent == 0 else { continue }
+            if trimmed.hasPrefix("secret:") {
+                secret = scalar(String(trimmed.dropFirst("secret:".count)))
+            } else if trimmed.hasPrefix("external-controller:") {
+                port = controllerPort(scalar(String(trimmed.dropFirst("external-controller:".count))))
+            }
+        }
+        return Controller(port: port, secret: secret)
+    }
+
+    private static func scalar(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespaces)
+        if let comment = value.firstIndex(of: "#"), !value.hasPrefix("\"") && !value.hasPrefix("'") {
+            value = String(value[..<comment]).trimmingCharacters(in: .whitespaces)
+        }
+        if value.hasPrefix("\"") || value.hasPrefix("'") {
+            let quote = value.removeFirst()
+            if let end = value.firstIndex(of: quote) { value = String(value[..<end]) }
+        }
+        return value
+    }
+
+    private static func controllerPort(_ value: String) -> Int {
+        let hostPort = value.split(separator: ":").last.map(String.init) ?? ""
+        return Int(hostPort) ?? 0
+    }
+}
+
+public enum MihomoLaunch {
+    public static func directories(in commandLines: [String]) -> [String] {
+        var found: [String] = []
+        for line in commandLines {
+            let parts = split(line)
+            var index = 0
+            while index < parts.count {
+                let part = parts[index]
+                if part == "-d" || part == "--dir" || part == "--directory" {
+                    if index + 1 < parts.count { found.append(parts[index + 1]) }
+                    index += 2
+                    continue
+                }
+                for prefix in ["-d=", "--dir=", "--directory="] where part.hasPrefix(prefix) {
+                    let value = String(part.dropFirst(prefix.count))
+                    if !value.isEmpty { found.append(value) }
+                }
+                index += 1
+            }
+        }
+        return found
+    }
+
+    public static func configFiles(commandLines: [String], home: String) -> [String] {
+        var paths: [String] = []
+        for dir in directories(in: commandLines) {
+            let expanded = expand(dir, home: home)
+            paths.append(URL(fileURLWithPath: expanded).appendingPathComponent("config.yaml").path)
+        }
+        for candidate in MihomoConfigLocations.candidates(home: home) where !paths.contains(candidate) {
+            paths.append(candidate)
+        }
+        return paths
+    }
+
+    private static func expand(_ path: String, home: String) -> String {
+        if path == "~" { return home }
+        if path.hasPrefix("~/") { return home + "/" + String(path.dropFirst(2)) }
+        return path
+    }
+
+    private static func split(_ line: String) -> [String] {
+        var parts: [String] = []
+        var current = ""
+        var quote: Character?
+        for character in line {
+            if quote == nil && (character == "\"" || character == "'") {
+                quote = character
+                continue
+            }
+            if let active = quote, character == active {
+                quote = nil
+                continue
+            }
+            if quote == nil && character.isWhitespace {
+                if !current.isEmpty {
+                    parts.append(current)
+                    current = ""
+                }
+                continue
+            }
+            current.append(character)
+        }
+        if !current.isEmpty { parts.append(current) }
+        return parts
+    }
+}
+
+public enum ClashAPISecret {
+    public static let keychainAccount = "clash.apiSecret"
+
+    /// Environment, then keychain, then the support-directory file, then the mihomo config text.
+    public static func resolve(environment: String?, keychain: String?, file: String?, configText: String?) -> String? {
+        let configSecret = configText.map { MihomoConfigText.controller(in: $0).secret }
+        for candidate in [environment, keychain, file, configSecret] {
+            let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
+    }
 }
 
 public protocol NativeControlling: AnyObject {
@@ -448,6 +588,10 @@ public final class DarwinNativeControl: NativeControlling {
         let lsof = runProgram("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"])
         let tuns = IfconfigText.tuns(from: runProgram("/sbin/ifconfig", ["-a"]))
         let names = ProcessText.names(from: runProgram("/bin/ps", ["-ax", "-o", "comm="]))
+        let commands = runProgram("/bin/ps", ["-axww", "-o", "command="])
+            .split(whereSeparator: \.isNewline)
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
         return SystemView(
             httpEnabled: NetworksetupText.enabled(from: web),
             httpHost: NetworksetupText.server(from: web),
@@ -462,7 +606,8 @@ public final class DarwinNativeControl: NativeControlling {
             processes: names,
             tunAddresses: tuns.map(\.address),
             defaultInterface: RouteText.defaultInterface(from: runProgram("/sbin/route", ["-n", "get", "default"])),
-            tunCIDRs: tuns.map { "\($0.address)/\($0.prefix)" }
+            tunCIDRs: tuns.map { "\($0.address)/\($0.prefix)" },
+            commandLines: commands
         )
     }
 

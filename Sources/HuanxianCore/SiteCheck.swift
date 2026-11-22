@@ -76,16 +76,18 @@ public final class ClashAPIController {
     }
 
     private func get(port: Int, path: String, secret: String?) -> (data: Data?, error: String?) {
-        request(port: port, path: path, method: "GET", secret: secret, body: nil)
+        let result = request(port: port, path: path, method: "GET", secret: secret, body: nil)
+        return (result.data, result.error)
     }
 
     private func put(port: Int, path: String, secret: String?, body: Data) -> (data: Data?, error: String?) {
-        request(port: port, path: path, method: "PUT", secret: secret, body: body)
+        let result = request(port: port, path: path, method: "PUT", secret: secret, body: body)
+        return (result.data, result.error)
     }
 
-    private func request(port: Int, path: String, method: String, secret: String?, body: Data?) -> (data: Data?, error: String?) {
+    private func request(port: Int, path: String, method: String, secret: String?, body: Data?) -> (data: Data?, status: Int, error: String?) {
         guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else {
-            return (nil, "地址无效")
+            return (nil, 0, "地址无效")
         }
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -112,18 +114,25 @@ public final class ClashAPIController {
             semaphore.signal()
         }.resume()
         _ = semaphore.wait(timeout: .now() + 6)
-        return (box.data, box.data == nil ? (box.message ?? "mihomo API 没有响应") : nil)
+        let status = box.status ?? 0
+        if box.data == nil {
+            return (nil, status, box.message ?? "mihomo API 没有响应")
+        }
+        return (box.data, status, nil)
     }
 
-    /// Read-only snapshot of `/proxies`. Does not select a node.
-    public func picture(port: Int) -> ClashPicture {
+    /// Read-only snapshot of `/proxies`. Does not select a node. The secret stays in this call.
+    public func picture(port: Int, secret: String?) -> ClashPicture {
         guard (1...65535).contains(port) else { return .unavailable }
-        let secret = Self.storedSecret()
-        let proxies = get(port: port, path: "/proxies", secret: secret)
-        guard let data = proxies.data, let text = String(data: data, encoding: .utf8), !text.isEmpty else {
+        let proxies = request(port: port, path: "/proxies", method: "GET", secret: secret, body: nil)
+        if proxies.status == 401 || proxies.status == 403 { return .needsSecret }
+        guard (200...299).contains(proxies.status),
+              let data = proxies.data,
+              let text = String(data: data, encoding: .utf8),
+              !text.isEmpty else {
             return .unavailable
         }
-        let providers = get(port: port, path: "/providers/proxies", secret: secret)
+        let providers = request(port: port, path: "/providers/proxies", method: "GET", secret: secret, body: nil)
         let providerText = providers.data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
         let delay = httpStatus(port: port, path: "/proxies/GLOBAL/delay?timeout=1&url=http://www.gstatic.com/generate_204", secret: secret)
         return ClashJSON.picture(proxiesJSON: text, providersJSON: providerText, delayStatus: delay)
@@ -145,16 +154,6 @@ public final class ClashAPIController {
         }.resume()
         _ = semaphore.wait(timeout: .now() + 4)
         return box.status ?? 0
-    }
-
-    private static func storedSecret() -> String? {
-        let env = ProcessInfo.processInfo.environment["HUANXIAN_CLASH_API_SECRET"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if let env, !env.isEmpty { return env }
-        let file = AppPaths.production().root.appendingPathComponent("clash.secret")
-        let text = (try? String(contentsOf: file, encoding: .utf8))?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return (text?.isEmpty == false) ? text : nil
     }
 }
 

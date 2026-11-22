@@ -372,7 +372,24 @@ public final class Engine {
             if system.listener(port: clash.proxyPort) != nil { return .unavailable }
             return nil
         }
-        return clashPictures?.picture(port: port)
+        return clashPictures?.picture(port: port, secret: clashAPISecret(system: system))
+    }
+
+    private func clashAPISecret(system: SystemView) -> String? {
+        let file = (try? String(contentsOf: paths.root.appendingPathComponent("clash.secret"), encoding: .utf8))
+        var configText: String?
+        for path in MihomoLaunch.configFiles(commandLines: system.commandLines, home: NSHomeDirectory()) {
+            if let text = try? String(contentsOfFile: path, encoding: .utf8) {
+                configText = text
+                break
+            }
+        }
+        return ClashAPISecret.resolve(
+            environment: env["HUANXIAN_CLASH_API_SECRET"],
+            keychain: secrets.load(account: ClashAPISecret.keychainAccount),
+            file: file,
+            configText: configText
+        )
     }
 
     private func autoHoldingOp() -> [AppEvent] {

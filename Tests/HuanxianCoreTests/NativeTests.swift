@@ -63,6 +63,62 @@ final class NativeModeTests: XCTestCase {
         XCTAssertNotEqual(CurrentLine.resolve(observations: Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) }), clients: ClientCatalog.defaults(vpnCtlPath: "")).id, "")
     }
 
+    func testMihomoSecretFromConfigDistinguishesUnauthorized() throws {
+        let yaml = """
+        secret: "fixture-marker"
+        external-controller: 127.0.0.1:9090
+        proxies:
+          - name: 香港
+            secret: nested-secret
+        """
+        let controller = MihomoConfigText.controller(in: yaml)
+        XCTAssertEqual(controller.secret, "fixture-marker")
+        XCTAssertEqual(controller.port, 9090)
+        let dir = makeTempDir().appendingPathComponent("mihomo")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let lines = ["mihomo -d \(dir.path)"]
+        XCTAssertEqual(MihomoLaunch.directories(in: lines), [dir.path])
+        XCTAssertEqual(MihomoLaunch.configFiles(commandLines: lines, home: "/Users/unused").first, dir.appendingPathComponent("config.yaml").path)
+        XCTAssertEqual(ClashAPISecret.resolve(environment: nil, keychain: nil, file: nil, configText: yaml), "fixture-marker")
+        XCTAssertEqual(ClashAPISecret.resolve(environment: "from-env", keychain: nil, file: nil, configText: yaml), "from-env")
+        try yaml.write(to: dir.appendingPathComponent("config.yaml"), atomically: true, encoding: .utf8)
+        let support = makeTempDir()
+        ClientCatalog.save(ClientCatalog.defaults(vpnCtlPath: ""), to: AppPaths(root: support).clients)
+        let native = FakeNative()
+        native.view = SystemView(
+            listeners: [PortListener(port: 7890, process: "mihomo"), PortListener(port: 9090, process: "mihomo")],
+            processes: ["mihomo"],
+            commandLines: lines
+        )
+        let pictures = RecordingClash()
+        let engine = Engine(
+            scripts: FakeCtl(fields: [:]),
+            prober: FakeProber(),
+            paths: AppPaths(root: support),
+            native: native,
+            clashPictures: pictures
+        )
+        _ = engine.tick()
+        XCTAssertEqual(pictures.secrets, ["fixture-marker"])
+        let shown = engine.snapshot().lines.first { $0.id == "clash" }?.scriptError ?? ""
+        XCTAssertTrue(shown.contains("没有可用节点"))
+        XCTAssertTrue(shown.contains("筛选没有匹配到节点"))
+        XCTAssertFalse(shown.contains("fixture-marker"))
+        XCTAssertFalse(engine.logsText().contains("fixture-marker"))
+        XCTAssertFalse(JSONCoders.stringify(engine.snapshot()).contains("fixture-marker"))
+        let denied = NativeLogic.clashDetail(portOpen: true, picture: .needsSecret)
+        XCTAssertTrue(denied.contains("9090 需要密钥"))
+        XCTAssertFalse(denied.contains("没有响应"))
+        XCTAssertTrue(NativeLogic.clashDetail(portOpen: true, picture: .unavailable).contains("没有响应"))
+        let api = try ClashAuthServer(secret: "fixture-marker")
+        defer { api.stop() }
+        let missing = ClashAPIController().picture(port: api.port, secret: nil)
+        XCTAssertTrue(missing.unauthorized)
+        let authed = ClashAPIController().picture(port: api.port, secret: "fixture-marker")
+        XCTAssertFalse(authed.unauthorized)
+        XCTAssertTrue(NativeLogic.clashDetail(portOpen: true, picture: authed).contains("没有可用节点"))
+    }
+
     func testReadOnlyDetectDoesNotRewriteClients() throws {
         let dir = makeTempDir()
         let paths = AppPaths(root: dir)
@@ -249,6 +305,55 @@ private final class FakeNative: NativeControlling {
 
     func openApplication(_ name: String) -> CtlResult {
         CtlResult(code: 0, stdout: name, stderr: "")
+    }
+}
+
+private final class RecordingClash: ClashPicturing {
+    var secrets: [String?] = []
+    func picture(port: Int, secret: String?) -> ClashPicture {
+        secrets.append(secret)
+        guard secret == "fixture-marker" else { return .needsSecret }
+        return ClashJSON.picture(
+            proxiesJSON: #"{"proxies":{"GLOBAL":{"type":"Selector","all":[],"now":"DIRECT"}}}"#,
+            providersJSON: "",
+            delayStatus: 404
+        )
+    }
+}
+
+private final class ClashAuthServer {
+    let port: Int
+    let secret: String
+    private let fd: Int32
+    private var running = true
+
+    init(secret: String) throws {
+        self.secret = secret
+        fd = try Sock.tcp()
+        try Sock.bindLoopback(fd, port: 0)
+        if listen(fd, 8) != 0 { throw SockError.failed("listen") }
+        port = try Sock.endpoint(fd).port
+        DispatchQueue.global().async { self.serve() }
+    }
+
+    func stop() {
+        running = false
+        Sock.close(fd)
+    }
+
+    private func serve() {
+        while running {
+            let client = accept(fd, nil, nil)
+            if client < 0 { break }
+            let data = (try? Sock.recvSome(client, max: 4096, deadline: Date().addingTimeInterval(1))) ?? Data()
+            let text = String(data: data, encoding: .utf8) ?? ""
+            let allowed = text.lowercased().contains("authorization: bearer \(secret)")
+            let payload = allowed ? #"{"proxies":{"GLOBAL":{"type":"Selector","all":[],"now":"DIRECT"}}}"# : ""
+            let status = allowed ? "200 OK" : "401 Unauthorized"
+            let response = "HTTP/1.1 \(status)\r\nContent-Length: \(payload.utf8.count)\r\nConnection: close\r\n\r\n\(payload)"
+            _ = try? Sock.sendAll(client, data: Data(response.utf8), deadline: Date().addingTimeInterval(1))
+            Sock.close(client)
+        }
     }
 }
 
