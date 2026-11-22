@@ -315,6 +315,11 @@ private final class FakeNative: NativeControlling {
 private final class RecordingClash: ClashPicturing {
     var secrets: [String?] = []
     func pictureUnix(path: String, secret: String?) -> ClashPicture { .unavailable }
+    func nodeDelay(port: Int, unixPath: String, secret: String?, node: String) -> (milliseconds: Int?, timedOut: Bool) {
+        _ = (port, unixPath, secret, node)
+        return (nil, true)
+    }
+
     func selectNode(port: Int, unixPath: String, secret: String?, group: String, node: String) -> CtlResult {
         _ = (port, unixPath, secret, group, node)
         return CtlResult(code: 126, stdout: "", stderr: "forbidden: activate blocked by HUANXIAN_FORBID_SWITCH\n")

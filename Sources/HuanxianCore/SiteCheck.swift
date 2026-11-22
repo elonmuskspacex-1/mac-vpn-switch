@@ -85,13 +85,13 @@ public final class ClashAPIController {
         return (result.data, result.error)
     }
 
-    private func request(port: Int, path: String, method: String, secret: String?, body: Data?) -> (data: Data?, status: Int, error: String?) {
+    private func request(port: Int, path: String, method: String, secret: String?, body: Data?, timeout: TimeInterval = 5) -> (data: Data?, status: Int, error: String?) {
         guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else {
             return (nil, 0, "地址无效")
         }
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.timeoutInterval = 5
+        request.timeoutInterval = timeout
         if let secret, !secret.isEmpty {
             request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
         }
@@ -113,7 +113,7 @@ public final class ClashAPIController {
             }
             semaphore.signal()
         }.resume()
-        _ = semaphore.wait(timeout: .now() + 6)
+        _ = semaphore.wait(timeout: .now() + timeout + 1)
         let status = box.status ?? 0
         if box.data == nil {
             return (nil, status, box.message ?? "mihomo API 没有响应")
@@ -177,11 +177,27 @@ extension ClashAPIController: ClashPicturing {
             return CtlResult(code: 1, stdout: "", stderr: "没有控制器\n")
         }
         let payload = (try? JSONSerialization.data(withJSONObject: ["name": node])) ?? Data()
-        let saved = UnixControl.put(socketPath: unixPath, path: "/proxies/\(group)", secret: secret, body: payload)
+        let saved = UnixControl.put(socketPath: unixPath, path: "/proxies/\(Self.encode(group))", secret: secret, body: payload)
         if (200...299).contains(saved.status) {
             return CtlResult(code: 0, stdout: "selected \(node)\n", stderr: "")
         }
         return CtlResult(code: 1, stdout: "", stderr: "切换节点失败\n")
+    }
+
+    public func nodeDelay(port: Int, unixPath: String, secret: String?, node: String) -> (milliseconds: Int?, timedOut: Bool) {
+        let path = "/proxies/\(Self.encode(node))/delay?timeout=4000&url=http://www.gstatic.com/generate_204"
+        if port > 0 {
+            let loaded = request(port: port, path: path, method: "GET", secret: secret, body: nil, timeout: 6)
+            let body = loaded.data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            return ClashDelayJSON.read(body: body, status: loaded.status)
+        }
+        if unixPath.isEmpty { return (nil, true) }
+        let loaded = UnixControl.get(socketPath: unixPath, path: path, secret: secret)
+        return ClashDelayJSON.read(body: loaded.body, status: loaded.status)
+    }
+
+    private static func encode(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? value
     }
 }
 

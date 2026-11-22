@@ -137,11 +137,13 @@ public struct ClashNode: Equatable, Codable {
     public var name: String
     public var group: String
     public var selectable: Bool
+    public var selected: Bool
 
-    public init(name: String, group: String, selectable: Bool = true) {
+    public init(name: String, group: String, selectable: Bool = true, selected: Bool = false) {
         self.name = name
         self.group = group
         self.selectable = selectable
+        self.selected = selected
     }
 }
 
@@ -240,12 +242,16 @@ public enum ClashJSON {
         }
         var unmatched: [(name: String, filter: String)] = []
         var globalNames: [String] = []
+        var globalNow = ""
         for (name, value) in proxies {
             guard let info = value as? [String: Any] else { continue }
             let type = types[name] ?? ""
             guard type == "Selector" || type == "URLTest" || type == "Fallback" else { continue }
             let all = info["all"] as? [String] ?? []
-            if name == "GLOBAL" { globalNames = all }
+            if name == "GLOBAL" {
+                globalNames = all
+                globalNow = info["now"] as? String ?? ""
+            }
             let usable = all.filter { usableLeaf(name: $0, type: types[$0] ?? "") }
             if usable.isEmpty {
                 unmatched.append((name, info["filter"] as? String ?? ""))
@@ -254,7 +260,7 @@ public enum ClashJSON {
         var nodes: [ClashNode] = []
         var seen = Set<String>()
         for name in globalNames where usableLeaf(name: name, type: types[name] ?? "") && seen.insert(name).inserted {
-            nodes.append(ClashNode(name: name, group: "GLOBAL"))
+            nodes.append(ClashNode(name: name, group: "GLOBAL", selected: name == globalNow))
         }
         var infoCount = 0
         for provider in providers {
@@ -656,6 +662,7 @@ public protocol ClashPicturing: AnyObject {
     func picture(port: Int, secret: String?) -> ClashPicture
     func pictureUnix(path: String, secret: String?) -> ClashPicture
     func selectNode(port: Int, unixPath: String, secret: String?, group: String, node: String) -> CtlResult
+    func nodeDelay(port: Int, unixPath: String, secret: String?, node: String) -> (milliseconds: Int?, timedOut: Bool)
 }
 
 public enum MihomoConfigText {

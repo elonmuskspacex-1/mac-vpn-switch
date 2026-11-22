@@ -169,6 +169,11 @@ private final class SecretRecordingClash: ClashPicturing {
         return .unavailable
     }
 
+    func nodeDelay(port: Int, unixPath: String, secret: String?, node: String) -> (milliseconds: Int?, timedOut: Bool) {
+        _ = (port, unixPath, secret, node)
+        return (nil, true)
+    }
+
     func selectNode(port: Int, unixPath: String, secret: String?, group: String, node: String) -> CtlResult {
         _ = (unixPath, secret, group)
         selects.append((port, node))

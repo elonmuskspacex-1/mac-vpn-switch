@@ -53,6 +53,7 @@ public final class Engine {
     private var lastClashPictureValue: ClashPicture?
     private var endpoints: [MihomoEndpoint] = []
     private var controllerPictures: [String: ClashPicture] = [:]
+    private var delayMemory: [String: StoredDelay] = [:]
 
     public init(
         scripts: ScriptRunning,
@@ -411,9 +412,55 @@ public final class Engine {
         )
         let message = result.code == 126 ? "禁止切换节点" : (result.code == 0 ? "已切换节点" : "切换节点失败")
         _ = withLock {
+            if result.code == 0, var picture = controllerPictures[clientID] {
+                picture.listedNodes = picture.listedNodes.map { item in
+                    var copy = item
+                    copy.selected = item.name == node && item.selectable
+                    return copy
+                }
+                controllerPictures[clientID] = picture
+                if clientID == "clash" { lastClashPictureValue = picture }
+            }
             appendLogUnlocked(source: .window, from: "", to: clientID, reason: "切换节点 \(node)", ok: result.code == 0, exitCode: Int(result.code), output: "")
         }
         return message
+    }
+
+    public func storedDelays() -> [StoredDelay] {
+        withLock { delayMemory.values.sorted { $0.clientID + $0.node < $1.clientID + $1.node } }
+    }
+
+    /// One generate_204 through the client port, or one controller `/delay` for a node. Does not score sites or switch.
+    public func measurePickerDelay(clientID: String, node: String) -> StoredDelay {
+        let context = withLock { () -> (endpoint: MihomoEndpoint?, port: Int, proto: ProxyProtocol) in
+            let endpoint = endpoints.first { $0.clientID == clientID }
+            let spec = clients.first { $0.id == clientID }
+            let discovered = endpoint?.mixedPort ?? 0
+            let port = discovered > 0 ? discovered : (spec?.proxyPort ?? 0)
+            return (endpoint, port, spec?.proxyProtocol ?? .http)
+        }
+        let sample: StoredDelay
+        if !node.isEmpty {
+            if let endpoint = context.endpoint, let clashPictures,
+               endpoint.controllerPort > 0 || !endpoint.controllerSocket.isEmpty {
+                let result = clashPictures.nodeDelay(
+                    port: endpoint.controllerPort,
+                    unixPath: endpoint.controllerSocket,
+                    secret: endpoint.secret.isEmpty ? nil : endpoint.secret,
+                    node: node
+                )
+                sample = StoredDelay(clientID: clientID, node: node, milliseconds: result.milliseconds, timedOut: result.timedOut)
+            } else {
+                sample = StoredDelay(clientID: clientID, node: node, milliseconds: nil, timedOut: true)
+            }
+        } else if context.port > 0 {
+            let probe = prober.measure(client: clientID, port: context.port, proxyProtocol: context.proto, timeout: 5)
+            sample = StoredDelay(clientID: clientID, node: "", milliseconds: probe.latencyMs, timedOut: probe.latencyMs == nil)
+        } else {
+            sample = StoredDelay(clientID: clientID, node: "", milliseconds: nil, timedOut: true)
+        }
+        withLock { delayMemory[clientID + "\u{1f}" + node] = sample }
+        return sample
     }
 
     private func controllerPicture(_ endpoint: MihomoEndpoint) -> ClashPicture? {

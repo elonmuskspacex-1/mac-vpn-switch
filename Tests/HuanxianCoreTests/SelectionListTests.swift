@@ -120,6 +120,93 @@ final class SelectionListTests: XCTestCase {
         XCTAssertTrue(clash.contains("化A"))
     }
 
+    func testPickerGroupsNodesAndColorsDelay() {
+        let lines = [
+            line("shadowrocket", "小火箭", active: true, score: 100, band: "通", latencyMs: 120),
+            line("clash", "mihomo", scriptError: "端口已开，但没有可用节点"),
+            line("jilianyun", "极连云", scriptError: "客户端未连接", paused: true, pauseReason: "已暂停（3 次失败）"),
+        ]
+        let nodes = [
+            ClashNode(name: "香港 02", group: "GLOBAL", selected: true),
+            ClashNode(name: "套餐到期", group: "GLOBAL", selectable: true),
+            ClashNode(name: "备用", group: "不在任何组", selectable: false),
+        ]
+        let rows = NodePicker.rows(
+            lines: lines,
+            nodesByClient: ["clash": nodes],
+            delays: [StoredDelay(clientID: "clash", node: "香港 02", milliseconds: 420, timedOut: false)]
+        )
+        XCTAssertEqual(rows.map(\.title), ["小火箭", "小火箭", "mihomo", "香港 02", "套餐到期", "备用", "极连云", "极连云"])
+        XCTAssertEqual(rows.map(\.kind), [.header, .client, .header, .node, .node, .node, .header, .client])
+        XCTAssertTrue(rows[1].current)
+        XCTAssertEqual(rows[1].delayText, "120")
+        XCTAssertEqual(rows[1].tone, .green)
+        XCTAssertTrue(rows[1].switchable)
+        XCTAssertTrue(rows[1].tooltip.contains("100 分"))
+        XCTAssertFalse(rows[3].current)
+        XCTAssertEqual(rows[3].delayText, "420")
+        XCTAssertEqual(rows[3].tone, .yellow)
+        XCTAssertTrue(rows[3].switchable)
+        XCTAssertEqual(rows[4].reason, "信息节点")
+        XCTAssertFalse(rows[4].switchable)
+        XCTAssertEqual(rows[5].reason, "不在任何组")
+        XCTAssertTrue(rows[6].paused)
+        XCTAssertEqual(rows[7].reason, "未连接")
+        XCTAssertFalse(rows[7].switchable)
+        XCTAssertTrue(rows[2].tooltip.contains("没有可用节点"))
+        XCTAssertFalse(rows[2].title.contains("分"))
+        let jobs = DelayPlan.jobs(rows: rows)
+        XCTAssertEqual(jobs.map(\.clientID), ["shadowrocket", "clash"])
+        XCTAssertEqual(jobs.map(\.node), ["", "香港 02"])
+        XCTAssertFalse(jobs[0].usesController)
+        XCTAssertTrue(jobs[1].usesController)
+    }
+
+    func testDelayToneBands() {
+        XCTAssertEqual(DelayTone.tone(milliseconds: nil, timedOut: false), .unset)
+        XCTAssertEqual(DelayTone.text(milliseconds: nil, timedOut: false), "—")
+        XCTAssertEqual(DelayTone.tone(milliseconds: 299, timedOut: false), .green)
+        XCTAssertEqual(DelayTone.tone(milliseconds: 300, timedOut: false), .yellow)
+        XCTAssertEqual(DelayTone.tone(milliseconds: 799, timedOut: false), .yellow)
+        XCTAssertEqual(DelayTone.tone(milliseconds: 800, timedOut: false), .red)
+        XCTAssertEqual(DelayTone.text(milliseconds: nil, timedOut: true), "超时")
+        XCTAssertEqual(ClashDelayJSON.read(body: #"{"delay":186}"#, status: 200).milliseconds, 186)
+        XCTAssertFalse(ClashDelayJSON.read(body: #"{"delay":186}"#, status: 200).timedOut)
+        XCTAssertTrue(ClashDelayJSON.read(body: #"{"delay":0}"#, status: 200).timedOut)
+        XCTAssertTrue(ClashDelayJSON.read(body: "", status: 504).timedOut)
+    }
+
+    func testCurrentNodeIsCheckedOnlyOnTheActiveClient() {
+        let lines = [
+            line("clash", "mihomo", active: true),
+            line("swiftgate", "SwiftGate"),
+        ]
+        let rows = NodePicker.rows(
+            lines: lines,
+            nodesByClient: [
+                "clash": [ClashNode(name: "香港 01", group: "GLOBAL", selected: true)],
+                "swiftgate": [ClashNode(name: "日本 01", group: "GLOBAL", selected: true)],
+            ],
+            delays: []
+        )
+        let checked = rows.filter(\.current).map(\.title)
+        XCTAssertEqual(checked, ["香港 01"])
+        XCTAssertEqual(rows.first { $0.title == "香港 01" }?.delayText, "—")
+    }
+
+    func testMeasurePickerDelayStoresProxyLatency() {
+        let (engine, _, prober, _, _) = makeEngine()
+        prober.samples["shadowrocket"] = sample("shadowrocket", ms: 42)
+        let stored = engine.measurePickerDelay(clientID: "shadowrocket", node: "")
+        XCTAssertEqual(stored.milliseconds, 42)
+        XCTAssertFalse(stored.timedOut)
+        XCTAssertEqual(prober.ports, [1082])
+        XCTAssertEqual(engine.storedDelays().map(\.milliseconds), [42])
+        let missing = engine.measurePickerDelay(clientID: "clash", node: "香港 01")
+        XCTAssertTrue(missing.timedOut)
+        XCTAssertNil(missing.milliseconds)
+    }
+
     private func line(
         _ id: String,
         _ label: String,
@@ -128,7 +215,9 @@ final class SelectionListTests: XCTestCase {
         band: String = "",
         scriptError: String = "",
         paused: Bool = false,
-        pauseReason: String = ""
+        pauseReason: String = "",
+        latencyMs: Int? = nil,
+        reachable: Bool? = nil
     ) -> LineStatus {
         LineStatus(
             id: id,
@@ -136,8 +225,8 @@ final class SelectionListTests: XCTestCase {
             port: 1,
             apiPort: nil,
             active: active,
-            latencyMs: nil,
-            reachable: nil,
+            latencyMs: latencyMs,
+            reachable: reachable,
             probedAt: nil,
             scriptError: scriptError,
             score: score,

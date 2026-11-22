@@ -33,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var server: LocalAPIServer?
     private var timer: Timer?
     private var pathMonitor: NWPathMonitor?
-    private var selectionTimer: Timer?
+    private var delayGeneration = 0
 
     override init() {
         let runner = ProcessScriptRunner()
@@ -70,13 +70,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotkeys.onFire = { [weak self] in self?.cycle() }
         applyHotkey(engine.snapshot().hotkeyEnabled)
         if engine.snapshot().apiEnabled { restartServer() }
-        selectionController.onSwitch = { [weak self] id in self?.switchLine(id, source: .window) }
+        selectionController.onActivate = { [weak self] row in self?.activatePicker(row) }
         selectionController.onUnpause = { [weak self] id in
             self?.engine.unpause(clientID: id)
-            self?.paintSelection(checking: false)
+            self?.paintPicker(measuring: false, done: 0, total: 0)
         }
-        selectionController.onRecheck = { [weak self] in self?.showSelection() }
-        selectionController.onClose = { [weak self] in self?.stopSelectionTimer() }
+        selectionController.onMeasure = { [weak self] in self?.measureDelays() }
+        selectionController.onClose = { [weak self] in self?.stopDelaySweep() }
         windowController.onPickLine = { [weak self] in self?.showSelection() }
         showWindow()
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -413,48 +413,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func showSelection() {
-        paintSelection(checking: false)
-        selectionController.show()
-        stopSelectionTimer()
-        selectionTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
-            self?.paintSelection(checking: true)
-        }
+        paintPicker(measuring: false, done: 0, total: 0)
+        selectionController.show(near: statusItem.button)
+        measureDelays()
+    }
+
+    private func stopDelaySweep() {
+        delayGeneration += 1
+    }
+
+    private func measureDelays() {
+        let rows = pickerRows()
+        let jobs = DelayPlan.jobs(rows: rows)
+        delayGeneration += 1
+        let generation = delayGeneration
+        paintPicker(measuring: !jobs.isEmpty, done: 0, total: jobs.count)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            _ = self.engine.checkNow()
+            for (index, job) in jobs.enumerated() {
+                if generation != self.delayGeneration { return }
+                _ = self.engine.measurePickerDelay(clientID: job.clientID, node: job.node)
+                DispatchQueue.main.async {
+                    guard generation == self.delayGeneration else { return }
+                    self.paintPicker(measuring: true, done: index + 1, total: jobs.count)
+                }
+            }
             DispatchQueue.main.async {
-                self.stopSelectionTimer()
-                self.paintSelection(checking: false)
+                guard generation == self.delayGeneration else { return }
+                self.paintPicker(measuring: false, done: jobs.count, total: jobs.count)
             }
         }
     }
 
-    private func stopSelectionTimer() {
-        selectionTimer?.invalidate()
-        selectionTimer = nil
-    }
-
-    private func paintSelection(checking: Bool) {
+    private func pickerRows() -> [PickerRow] {
         let snap = engine.snapshot()
         var nodesByClient: [String: [ClashNode]] = [:]
-        var notes: [String: String] = [:]
         for view in engine.controllerViews() {
             nodesByClient[view.clientID] = view.nodes
-            notes[view.clientID] = view.note
         }
-        let entries = SelectionList.entries(
-            lines: snap.lines,
-            cards: engine.scoreboard(),
-            nodesByClient: nodesByClient,
-            notesByClient: notes,
-            currentID: snap.active
-        )
-        let progress = engine.checkProgress()
-        selectionController.render(entries: entries, done: progress.done, total: progress.total, checking: checking)
+        return NodePicker.rows(lines: snap.lines, nodesByClient: nodesByClient, delays: engine.storedDelays())
     }
 
-    private func refreshSelection() {
-        showSelection()
+    private func paintPicker(measuring: Bool, done: Int, total: Int) {
+        selectionController.render(rows: pickerRows(), done: done, total: total, measuring: measuring)
+    }
+
+    private func activatePicker(_ row: PickerRow) {
+        guard row.switchable else { return }
+        statusItem.button?.title = "换线·切"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            if row.kind == .node {
+                _ = self.engine.selectMihomoNode(clientID: row.clientID, group: row.group, node: row.node)
+            }
+            let sameLine = self.engine.snapshot().active == row.clientID
+            if row.kind == .client || !sameLine {
+                let attempt = self.engine.switchLine(row.clientID, source: .window, reason: nil)
+                DispatchQueue.main.async {
+                    self.applyTitle(attempt.status)
+                    self.render(attempt.status)
+                    if self.selectionController.window.isVisible {
+                        self.paintPicker(measuring: false, done: 0, total: 0)
+                    }
+                }
+            } else {
+                let snap = self.engine.snapshot()
+                DispatchQueue.main.async {
+                    self.applyTitle(snap)
+                    self.render(snap)
+                    if self.selectionController.window.isVisible {
+                        self.paintPicker(measuring: false, done: 0, total: 0)
+                    }
+                }
+            }
+        }
     }
 
     @objc private func showWindow() {
