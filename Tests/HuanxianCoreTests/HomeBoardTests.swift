@@ -1,0 +1,173 @@
+import XCTest
+@testable import HuanxianCore
+
+final class HomeBoardTests: XCTestCase {
+    func testHomePageKeepsAnalysisAndLogsOffTheMainSurface() {
+        let page = HomeBoard.page(snapshot: sampleSnapshot(), report: sampleReport(label: "小火箭"))
+        XCTAssertEqual(page.actions, ["选择线路", "测速", "刷新", "详细分析"])
+        XCTAssertEqual(page.toggles, ["自动换线", "自动 TUN", "自动管理客户端"])
+        XCTAssertEqual(page.settingsTitle, "设置")
+        XCTAssertFalse(page.includesAnalysisBody)
+        XCTAssertFalse(page.includesLog)
+        XCTAssertFalse(page.actions.contains("刷新分析"))
+        XCTAssertTrue(Set(page.actions).isDisjoint(with: HomeColumn.advancedTitles))
+        XCTAssertTrue(Set(page.toggles).isDisjoint(with: HomeColumn.advancedTitles))
+        let joined = ([page.status.line, page.status.connectivity, page.status.proxy, page.status.recommendation] + page.rows.map(\.name)).joined(separator: "\n")
+        XCTAssertFalse(joined.contains("本机规则，不联网"))
+        XCTAssertFalse(joined.contains("切换记录"))
+        XCTAssertFalse(joined.contains("复制令牌"))
+    }
+
+    func testDetailButtonOpensTheExistingRecommendation() {
+        let snapshot = sampleSnapshot()
+        let report = sampleReport(label: "mihomo")
+        let page = HomeBoard.page(snapshot: snapshot, report: report)
+        XCTAssertTrue(page.actions.contains("详细分析"))
+        let detail = HomeBoard.detail(snapshot: snapshot, report: report)
+        XCTAssertEqual(detail.title, "详细分析")
+        XCTAssertEqual(detail.recommendation, page.status.recommendation)
+        XCTAssertEqual(detail.recommendation, "建议切到 mihomo。mihomo 可用率 90%，中位延迟 40 ms，抖动 无，作为首选。")
+        XCTAssertEqual(detail.body, AnalysisText.render(report))
+        XCTAssertTrue(detail.body.contains("首选：mihomo"))
+        XCTAssertFalse(page.status.recommendation.contains("本机规则，不联网"))
+    }
+
+    func testCurrentBestLineDoesNotRecommendSwitchingAway() {
+        var snapshot = sampleSnapshot()
+        snapshot.activeLabel = "小火箭"
+        snapshot.lines[0].active = true
+        let text = HomeBoard.sentence(snapshot: snapshot, report: sampleReport(label: "小火箭"))
+        XCTAssertTrue(text.hasPrefix("当前 小火箭 就是分析首选。"))
+        XCTAssertTrue(text.contains("中位延迟 30 ms"))
+    }
+
+    func testScoreAndLatencyAreUsedOnlyWhenAnalysisHasNoPick() {
+        var report = sampleReport(label: nil)
+        report.reasons = ["还没有足够的测速记录。"]
+        var snapshot = sampleSnapshot()
+        snapshot.lines[1].score = 80
+        snapshot.lines[2].score = 80
+        snapshot.lines[2].order = 0
+        snapshot.lines[1].order = 2
+        XCTAssertEqual(HomeBoard.sentence(snapshot: snapshot, report: report), "建议切到 极连云，评分 80 分。")
+        snapshot.lines[1].score = nil
+        snapshot.lines[2].score = nil
+        snapshot.lines[1].reachable = true
+        snapshot.lines[1].latencyMs = 20
+        snapshot.lines[0].reachable = true
+        snapshot.lines[0].latencyMs = 20
+        snapshot.lines[0].order = 1
+        snapshot.lines[1].order = 0
+        XCTAssertEqual(HomeBoard.sentence(snapshot: snapshot, report: report), "建议切到 mihomo，延迟 20 ms。")
+        snapshot.lines[0].latencyMs = nil
+        snapshot.lines[0].reachable = nil
+        snapshot.lines[1].latencyMs = nil
+        snapshot.lines[1].reachable = nil
+        XCTAssertEqual(HomeBoard.sentence(snapshot: snapshot, report: report), "还没有足够的测速记录。")
+    }
+
+    func testLineRowsShareColumnWidthsAndButtonOrder() {
+        var snapshot = sampleSnapshot()
+        snapshot.lines[2].paused = true
+        snapshot.lines[2].pauseReason = "已暂停（3 次失败）"
+        snapshot.busy = true
+        let rows = HomeBoard.page(snapshot: snapshot, report: sampleReport(label: nil)).rows
+        XCTAssertEqual(rows.map(\.id), ["shadowrocket", "clash", "jilianyun"])
+        XCTAssertEqual(rows.map(\.nameWidth), [HomeColumn.name, HomeColumn.name, HomeColumn.name])
+        XCTAssertEqual(rows.map(\.metricWidth), [HomeColumn.metric, HomeColumn.metric, HomeColumn.metric])
+        XCTAssertEqual(rows.map(\.markWidth), [HomeColumn.mark, HomeColumn.mark, HomeColumn.mark])
+        XCTAssertEqual(rows.map(\.mark), ["当前", "", ""])
+        XCTAssertEqual(rows.map(\.metric), ["30 ms", "未测", "暂停"])
+        let titles = HomeButtonKind.allCases.map(\.rawValue)
+        for row in rows {
+            XCTAssertEqual(row.buttons.map(\.title), titles)
+            XCTAssertEqual(row.buttons.map(\.width), Array(repeating: HomeColumn.button, count: titles.count))
+            XCTAssertEqual(row.buttons.map(\.visible), titles.map { $0 != "取消暂停" || row.id == "jilianyun" })
+        }
+        XCTAssertEqual(rows[0].buttons.first { $0.title == "切换" }?.enabled, false)
+        XCTAssertEqual(rows[1].buttons.first { $0.title == "切换" }?.enabled, false)
+        XCTAssertEqual(rows[1].buttons.first { $0.title == "启动" }?.identifier, "start:clash")
+        XCTAssertEqual(rows[2].buttons.first { $0.title == "取消暂停" }?.visible, true)
+        XCTAssertEqual(rows[2].tooltip.contains("已暂停（3 次失败）"), true)
+        XCTAssertEqual(
+            HomeColumn.windowWidth,
+            HomeColumn.inset * 2
+                + HomeColumn.name + HomeColumn.metric + HomeColumn.mark
+                + HomeColumn.button * titles.count
+                + HomeColumn.gap * (titles.count + 2)
+        )
+    }
+}
+
+private func sampleReport(label: String?) -> AnalysisReport {
+    let reason: String
+    if let label {
+        let delay = label == "小火箭" ? "30 ms" : "40 ms"
+        reason = "\(label) 可用率 \(label == "小火箭" ? 100 : 90)%，中位延迟 \(delay)，抖动 无，作为首选。"
+    } else {
+        reason = "还没有足够的测速记录。"
+    }
+    return AnalysisReport(
+        generatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+        source: "rules",
+        lines: [],
+        bestByHour: [],
+        jittery: [],
+        recommended: label == "小火箭" ? "shadowrocket" : (label == "mihomo" ? "clash" : nil),
+        recommendedLabel: label,
+        reasons: [reason],
+        anomalies: [],
+        switchCount: 0
+    )
+}
+
+private func sampleSnapshot() -> AppSnapshot {
+    AppSnapshot(
+        ok: true,
+        title: "换线·通",
+        active: "shadowrocket",
+        activeLabel: "小火箭",
+        healthy: true,
+        proxy: "127.0.0.1:1082",
+        busy: false,
+        autoSwitch: false,
+        autoTun: false,
+        autoManage: false,
+        apiEnabled: false,
+        apiPort: 12721,
+        apiMessage: "",
+        hotkeyEnabled: false,
+        launchAtLogin: false,
+        externalAIEnabled: false,
+        externalAIEndpoint: "",
+        cooldownRemainingSeconds: 0,
+        consecutiveDown: 0,
+        detectIntervalSeconds: 20,
+        lines: [
+            line("shadowrocket", "小火箭", order: 0, active: true, latency: 30, reachable: true),
+            line("clash", "mihomo", order: 1, active: false, latency: nil, reachable: nil),
+            line("jilianyun", "极连云", order: 2, active: false, latency: nil, reachable: nil),
+        ],
+        lastOutput: "",
+        autoExplanation: "",
+        detail: ""
+    )
+}
+
+private func line(_ id: String, _ label: String, order: Int, active: Bool, latency: Int?, reachable: Bool?) -> LineStatus {
+    LineStatus(
+        id: id,
+        label: label,
+        port: id == "shadowrocket" ? 1082 : 7890,
+        apiPort: nil,
+        active: active,
+        latencyMs: latency,
+        reachable: reachable,
+        probedAt: nil,
+        enabled: true,
+        proxyProtocol: "http",
+        order: order,
+        mode: "native",
+        scriptPath: ""
+    )
+}

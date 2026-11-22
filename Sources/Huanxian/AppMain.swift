@@ -358,7 +358,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let report = self.engine.analyze()
             let snap = self.engine.snapshot()
             DispatchQueue.main.async {
-                self.render(snap, analysis: AnalysisText.render(report))
+                self.render(snap, report: report)
             }
         }
     }
@@ -395,11 +395,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func render(_ snap: AppSnapshot? = nil, analysis: String? = nil) {
+    private func render(_ snap: AppSnapshot? = nil, report: AnalysisReport? = nil) {
         let snap = snap ?? engine.snapshot()
         applyTitle(snap)
-        let report = analysis ?? AnalysisText.render(engine.ruleReport())
-        windowController.render(snap, analysis: report, logs: engine.logsText(), tokenPath: engine.paths.token.path)
+        let shown = report ?? engine.ruleReport()
+        windowController.render(snap, report: shown, logs: engine.logsText(), tokenPath: engine.paths.token.path)
     }
 
     private func applyTitle(_ snap: AppSnapshot) {

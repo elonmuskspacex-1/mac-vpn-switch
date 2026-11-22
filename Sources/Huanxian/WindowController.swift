@@ -33,13 +33,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     var hotkeyMessage = HotkeySpec.summary
     var launchMessage = "开机自启默认关闭"
 
-    private let statusLabel = NSTextField(wrappingLabelWithString: "")
-    private let explainLabel = NSTextField(wrappingLabelWithString: "")
-    private let ruleLabel = NSTextField(wrappingLabelWithString: AutoRule.summary)
-    private let apiLabel = NSTextField(wrappingLabelWithString: "")
-    private let launchLabel = NSTextField(wrappingLabelWithString: "")
-    private let hotkeyLabel = NSTextField(wrappingLabelWithString: "")
-    private let externalLabel = NSTextField(wrappingLabelWithString: "")
+    private let detailWindow: NSWindow
+    private let settingsWindow: NSWindow
+    private let lineValue = NSTextField(labelWithString: "未知")
+    private let healthValue = NSTextField(labelWithString: "断")
+    private let proxyValue = NSTextField(labelWithString: "未知")
+    private let adviceValue = NSTextField(labelWithString: "")
     private let lineStack = NSStackView()
     private let autoBox = NSButton(checkboxWithTitle: "自动换线", target: nil, action: nil)
     private let autoTunBox = NSButton(checkboxWithTitle: "自动 TUN", target: nil, action: nil)
@@ -52,9 +51,15 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private let endpointField = NSTextField(string: "")
     private let modelField = NSTextField(string: "")
     private let analysisView = NSTextView()
+    private let recommendationLabel = NSTextField(wrappingLabelWithString: "")
     private let logView = NSTextView()
     private let clientHint = NSTextField(wrappingLabelWithString: "原生模式由换线自己看系统代理和本机端口，并用 networksetup 切到这条线路的端口，不再调用 vpn_ctl.sh。适配脚本执行 activate；vpn_ctl 兼容模式仍执行 switch <id>。取消勾选“启用”会在设置里禁用这个客户端。连续 3 次断或不可达会暂停，自动换线不再选它。")
+    private let ruleLabel = NSTextField(wrappingLabelWithString: AutoRule.summary)
     private let clientNoteLabel = NSTextField(wrappingLabelWithString: "")
+    private let apiLabel = NSTextField(wrappingLabelWithString: "")
+    private let launchLabel = NSTextField(wrappingLabelWithString: "")
+    private let hotkeyLabel = NSTextField(wrappingLabelWithString: "")
+    private let externalLabel = NSTextField(wrappingLabelWithString: "")
     private let linePicker = NSPopUpButton()
     private let editID = NSTextField(string: "")
     private let editName = NSTextField(string: "")
@@ -69,17 +74,49 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private var selectedIndex = 0
     private var updating = false
     private var busy = false
+    private var lastSnapshot: AppSnapshot?
+    private var lastReport = AnalysisReport(
+        generatedAt: Date(timeIntervalSince1970: 0),
+        source: "rules",
+        lines: [],
+        bestByHour: [],
+        jittery: [],
+        recommended: nil,
+        recommendedLabel: nil,
+        reasons: [],
+        anomalies: [],
+        switchCount: 0
+    )
 
     override init() {
+        let width = CGFloat(HomeColumn.windowWidth)
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 760, height: 860),
+            contentRect: NSRect(x: 0, y: 0, width: width, height: 520),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "换线"
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 720, height: 640)
+        window.contentMinSize = NSSize(width: width, height: 420)
+        window.contentMaxSize = NSSize(width: width, height: 900)
+        detailWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 420),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        detailWindow.title = "详细分析"
+        detailWindow.isReleasedWhenClosed = false
+        settingsWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 640),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        settingsWindow.title = "设置"
+        settingsWindow.isReleasedWhenClosed = false
+        settingsWindow.minSize = NSSize(width: 640, height: 480)
         super.init()
         window.delegate = self
         autoBox.target = self
@@ -107,7 +144,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         linePicker.action = #selector(pickLine(_:))
         editEnabled.target = self
         editEnabled.action = #selector(markDirty(_:))
-        build()
+        buildHome()
+        buildDetail()
+        buildSettings()
     }
 
     func show() {
@@ -122,21 +161,24 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        detailWindow.orderOut(nil)
+        settingsWindow.orderOut(nil)
         sender.orderOut(nil)
         NSApp.setActivationPolicy(.accessory)
         return false
     }
 
-    func render(_ snap: AppSnapshot, analysis: String, logs: String, tokenPath: String) {
+    func render(_ snap: AppSnapshot, report: AnalysisReport, logs: String, tokenPath: String) {
         updating = true
         defer { updating = false }
+        lastSnapshot = snap
+        lastReport = report
         busy = snap.busy
-        var status = "\(snap.title)    当前 \(snap.activeLabel)    \(snap.healthy ? "通" : "断")    \(snap.proxy)"
-        if snap.lastOutput.contains("失败") || snap.lastOutput.contains("脚本") {
-            status += "\n" + snap.lastOutput
-        }
-        statusLabel.stringValue = status
-        explainLabel.stringValue = snap.autoExplanation
+        let page = HomeBoard.page(snapshot: snap, report: report)
+        lineValue.stringValue = page.status.line
+        healthValue.stringValue = page.status.connectivity
+        proxyValue.stringValue = page.status.proxy
+        adviceValue.stringValue = page.status.recommendation
         autoBox.state = snap.autoSwitch ? .on : .off
         autoTunBox.state = snap.autoTun ? .on : .off
         autoManageBox.state = snap.autoManage ? .on : .off
@@ -154,35 +196,149 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         if endpointField.currentEditor() == nil && endpointField.stringValue.isEmpty {
             endpointField.stringValue = snap.externalAIEndpoint
         }
-        analysisView.string = analysis
         logView.string = logs
         clientNoteLabel.stringValue = clientNote
-        rebuildLines(snap)
-        if !editorDirty {
-            drafts = snap.lines.map { line in
-                ClientSpec(
-                    id: line.id,
-                    label: line.label,
-                    proxyPort: line.port,
-                    proxyProtocol: line.proxyProtocol == "socks" ? .socks : .http,
-                    apiPort: line.apiPort,
-                    enabled: line.enabled,
-                    order: line.order,
-                    mode: LineEditor.mode(stored: line.mode),
-                    scriptPath: line.scriptPath
-                )
-            }
-            reloadPicker()
-            if !drafts.isEmpty {
-                selectedIndex = min(selectedIndex, drafts.count - 1)
-                fillEditor(drafts[selectedIndex])
-            }
+        rebuildLines(page)
+        if detailWindow.isVisible {
+            fillDetail(HomeBoard.detail(snapshot: snap, report: report))
         }
+        if !editorDirty { loadDrafts(snap) }
     }
 
-    private func build() {
+    private func buildHome() {
         let content = NSView()
         window.contentView = content
+        let card = NSBox()
+        card.boxType = .custom
+        card.cornerRadius = 8
+        card.fillColor = .controlBackgroundColor
+        card.borderColor = .separatorColor
+        card.borderWidth = 1
+        card.translatesAutoresizingMaskIntoConstraints = false
+        let cardStack = NSStackView()
+        cardStack.orientation = .vertical
+        cardStack.alignment = .leading
+        cardStack.spacing = 6
+        cardStack.translatesAutoresizingMaskIntoConstraints = false
+        let cardBody = card.contentView ?? card
+        cardBody.addSubview(cardStack)
+        adviceValue.maximumNumberOfLines = 2
+        adviceValue.lineBreakMode = .byWordWrapping
+        adviceValue.preferredMaxLayoutWidth = CGFloat(HomeColumn.windowWidth - HomeColumn.inset * 2 - 96)
+        adviceValue.cell?.wraps = true
+        adviceValue.cell?.isScrollable = false
+        cardStack.addArrangedSubview(statusRow("当前线路", lineValue))
+        cardStack.addArrangedSubview(statusRow("是否连通", healthValue))
+        cardStack.addArrangedSubview(statusRow("系统代理", proxyValue))
+        cardStack.addArrangedSubview(statusRow("推荐", adviceValue))
+        let actions = NSStackView()
+        actions.orientation = .horizontal
+        actions.spacing = CGFloat(HomeColumn.gap)
+        actions.distribution = .fillEqually
+        actions.translatesAutoresizingMaskIntoConstraints = false
+        for title in HomeColumn.homeActions {
+            let button = NSButton(title: title, target: self, action: #selector(homeAction(_:)))
+            button.bezelStyle = .rounded
+            actions.addArrangedSubview(button)
+        }
+        let header = columnRow(titles: true, buttons: [])
+        let scroller = NSScrollView()
+        scroller.translatesAutoresizingMaskIntoConstraints = false
+        scroller.hasVerticalScroller = true
+        scroller.drawsBackground = false
+        scroller.borderType = .noBorder
+        let document = NSView()
+        document.translatesAutoresizingMaskIntoConstraints = false
+        lineStack.orientation = .vertical
+        lineStack.alignment = .leading
+        lineStack.spacing = CGFloat(HomeColumn.gap)
+        lineStack.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(lineStack)
+        scroller.documentView = document
+        let toggles = NSStackView(views: [autoBox, autoTunBox, autoManageBox])
+        toggles.orientation = .horizontal
+        toggles.spacing = 18
+        toggles.distribution = .fillEqually
+        toggles.translatesAutoresizingMaskIntoConstraints = false
+        let settingsButton = NSButton(title: HomeColumn.settingsTitle, target: self, action: #selector(openSettings))
+        settingsButton.bezelStyle = .rounded
+        settingsButton.translatesAutoresizingMaskIntoConstraints = false
+        settingsButton.widthAnchor.constraint(equalToConstant: 84).isActive = true
+        let footer = NSStackView(views: [toggles, settingsButton])
+        footer.orientation = .horizontal
+        footer.spacing = 12
+        footer.alignment = .centerY
+        footer.translatesAutoresizingMaskIntoConstraints = false
+        for view in [card, actions, header, scroller, footer] {
+            content.addSubview(view)
+        }
+        let inset = CGFloat(HomeColumn.inset)
+        NSLayoutConstraint.activate([
+            card.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: inset),
+            card.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -inset),
+            card.topAnchor.constraint(equalTo: content.topAnchor, constant: inset),
+            cardStack.leadingAnchor.constraint(equalTo: cardBody.leadingAnchor, constant: 12),
+            cardStack.trailingAnchor.constraint(equalTo: cardBody.trailingAnchor, constant: -12),
+            cardStack.topAnchor.constraint(equalTo: cardBody.topAnchor, constant: 10),
+            cardStack.bottomAnchor.constraint(equalTo: cardBody.bottomAnchor, constant: -10),
+            actions.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            actions.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            actions.topAnchor.constraint(equalTo: card.bottomAnchor, constant: 12),
+            header.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            header.topAnchor.constraint(equalTo: actions.bottomAnchor, constant: 12),
+            scroller.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            scroller.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            scroller.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
+            footer.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            footer.topAnchor.constraint(equalTo: scroller.bottomAnchor, constant: 12),
+            footer.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -inset),
+            document.leadingAnchor.constraint(equalTo: scroller.contentView.leadingAnchor),
+            document.trailingAnchor.constraint(equalTo: scroller.contentView.trailingAnchor),
+            document.topAnchor.constraint(equalTo: scroller.contentView.topAnchor),
+            lineStack.leadingAnchor.constraint(equalTo: document.leadingAnchor),
+            lineStack.trailingAnchor.constraint(equalTo: document.trailingAnchor),
+            lineStack.topAnchor.constraint(equalTo: document.topAnchor),
+            lineStack.bottomAnchor.constraint(equalTo: document.bottomAnchor),
+            lineStack.widthAnchor.constraint(equalTo: scroller.widthAnchor),
+            toggles.widthAnchor.constraint(greaterThanOrEqualToConstant: 420),
+        ])
+    }
+
+    private func buildDetail() {
+        let content = NSView()
+        detailWindow.contentView = content
+        recommendationLabel.font = NSFont.systemFont(ofSize: 13)
+        recommendationLabel.maximumNumberOfLines = 3
+        let scroll = textScroll(analysisView, height: 280)
+        let refresh = NSButton(title: "刷新分析", target: self, action: #selector(analyzeNow))
+        refresh.bezelStyle = .rounded
+        let copy = NSButton(title: "复制分析", target: self, action: #selector(copyAnalysis))
+        copy.bezelStyle = .rounded
+        let buttons = NSStackView(views: [refresh, copy])
+        buttons.orientation = .horizontal
+        buttons.spacing = 8
+        let stack = NSStackView(views: [recommendationLabel, scroll, buttons])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(stack)
+        recommendationLabel.preferredMaxLayoutWidth = 520
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: content.topAnchor),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor),
+            scroll.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -32),
+        ])
+    }
+
+    private func buildSettings() {
+        let content = NSView()
+        settingsWindow.contentView = content
         let scroller = NSScrollView()
         scroller.translatesAutoresizingMaskIntoConstraints = false
         scroller.hasVerticalScroller = true
@@ -214,20 +370,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             stack.bottomAnchor.constraint(equalTo: document.bottomAnchor),
             stack.widthAnchor.constraint(equalTo: scroller.widthAnchor),
         ])
-        let title = NSTextField(labelWithString: "换线")
-        title.font = NSFont.boldSystemFont(ofSize: 20)
-        stack.addArrangedSubview(title)
-        stack.addArrangedSubview(button("选择线路", #selector(openSelection)))
-        widen(statusLabel)
-        widen(explainLabel)
-        widen(ruleLabel)
-        stack.addArrangedSubview(statusLabel)
-        stack.addArrangedSubview(explainLabel)
-        lineStack.orientation = .vertical
-        lineStack.alignment = .leading
-        lineStack.spacing = 6
-        stack.addArrangedSubview(lineStack)
-        widen(clientHint)
+        stack.addArrangedSubview(section("线路"))
+        widen(clientHint, width: 590)
         stack.addArrangedSubview(clientHint)
         stack.addArrangedSubview(linePicker)
         stack.addArrangedSubview(row(labeled("id", editID), labeled("显示名", editName), labeled("端口", editPort)))
@@ -243,119 +387,160 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             button("下移", #selector(moveDown)),
             button("试一下 detect", #selector(testDetect))
         ))
-        widen(clientNoteLabel)
+        widen(clientNoteLabel, width: 590)
         stack.addArrangedSubview(clientNoteLabel)
-        stack.addArrangedSubview(row(button("测速", #selector(speed)), button("刷新", #selector(refreshNow)), button("刷新分析", #selector(analyzeNow))))
-        stack.addArrangedSubview(autoBox)
-        stack.addArrangedSubview(autoTunBox)
-        stack.addArrangedSubview(autoManageBox)
-        stack.addArrangedSubview(ruleLabel)
+        stack.addArrangedSubview(section("本机"))
         stack.addArrangedSubview(launchBox)
-        widen(launchLabel)
+        widen(launchLabel, width: 590)
         stack.addArrangedSubview(launchLabel)
         stack.addArrangedSubview(hotkeyBox)
-        widen(hotkeyLabel)
+        widen(hotkeyLabel, width: 590)
         stack.addArrangedSubview(hotkeyLabel)
+        stack.addArrangedSubview(section("自动换线规则"))
+        widen(ruleLabel, width: 590)
+        stack.addArrangedSubview(ruleLabel)
+        stack.addArrangedSubview(section("外部控制"))
         stack.addArrangedSubview(apiBox)
-        widen(apiLabel)
+        widen(apiLabel, width: 590)
         stack.addArrangedSubview(apiLabel)
         stack.addArrangedSubview(row(labeled("端口", portField), button("应用端口", #selector(applyPort)), button("复制令牌", #selector(copyToken))))
+        stack.addArrangedSubview(section("外部分析"))
         stack.addArrangedSubview(externalBox)
         stack.addArrangedSubview(row(labeled("地址", endpointField), labeled("模型", modelField)))
-        widen(externalLabel)
+        widen(externalLabel, width: 590)
         stack.addArrangedSubview(externalLabel)
-        stack.addArrangedSubview(NSTextField(labelWithString: "分析"))
-        stack.addArrangedSubview(scroll(analysisView, height: 140))
-        stack.addArrangedSubview(row(button("复制分析", #selector(copyAnalysis)), button("复制上次输出", #selector(copyOutput))))
-        stack.addArrangedSubview(NSTextField(labelWithString: "切换记录"))
-        stack.addArrangedSubview(scroll(logView, height: 160))
-        stack.addArrangedSubview(button("复制切换记录", #selector(copyLogs)))
+        stack.addArrangedSubview(section("切换记录"))
+        stack.addArrangedSubview(textScroll(logView, height: 160))
+        stack.addArrangedSubview(row(button("复制切换记录", #selector(copyLogs)), button("复制上次输出", #selector(copyOutput))))
     }
 
-    private func rebuildLines(_ snap: AppSnapshot) {
+    private func rebuildLines(_ page: HomePage) {
         for view in lineStack.arrangedSubviews {
             lineStack.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
-        for line in snap.lines {
-            var title = line.active ? "\(line.label) · 当前" : line.label
-            if !line.enabled { title += " · 已停用" }
-            if line.paused { title += " · \(line.pauseReason)" }
-            if !line.scriptError.isEmpty { title += "  \(line.scriptError)" }
-            let name = NSTextField(wrappingLabelWithString: title)
-            name.font = NSFont.boldSystemFont(ofSize: 13)
-            name.preferredMaxLayoutWidth = 460
-            name.maximumNumberOfLines = 4
-            let port = LineEditor.portCaption(port: line.port, apiPort: line.apiPort, mode: line.mode)
-            let delay: String
-            if let ms = line.latencyMs {
-                delay = "\(ms) ms"
-            } else if line.reachable == false {
-                delay = "不可达"
-            } else {
-                delay = "未测"
-            }
-            let state: String
-            if line.active {
-                state = snap.healthy ? "通" : "断"
-            } else if let reachable = line.reachable {
-                state = reachable ? "可达" : "不可达"
-            } else {
-                state = "未测"
-            }
-            let run = NSTextField(labelWithString: line.runState)
-            let start = NSButton(title: "启动", target: self, action: #selector(lifePressed(_:)))
-            start.identifier = NSUserInterfaceItemIdentifier("start:" + line.id)
-            start.bezelStyle = .rounded
-            start.controlSize = .small
-            start.isEnabled = !busy
-            let stop = NSButton(title: "退出", target: self, action: #selector(lifePressed(_:)))
-            stop.identifier = NSUserInterfaceItemIdentifier("quit:" + line.id)
-            stop.bezelStyle = .rounded
-            stop.controlSize = .small
-            stop.isEnabled = !busy
-            let restart = NSButton(title: "重启", target: self, action: #selector(lifePressed(_:)))
-            restart.identifier = NSUserInterfaceItemIdentifier("restart:" + line.id)
-            restart.bezelStyle = .rounded
-            restart.controlSize = .small
-            restart.isEnabled = !busy
-            let tunState = NSTextField(labelWithString: line.tunOn ? "TUN 开" : "TUN 关")
-            let tunOn = NSButton(title: "开 TUN", target: self, action: #selector(tunOnPressed(_:)))
-            tunOn.identifier = NSUserInterfaceItemIdentifier(line.id)
-            tunOn.bezelStyle = .rounded
-            tunOn.controlSize = .small
-            let tunOff = NSButton(title: "关 TUN", target: self, action: #selector(tunOffPressed(_:)))
-            tunOff.identifier = NSUserInterfaceItemIdentifier(line.id)
-            tunOff.bezelStyle = .rounded
-            tunOff.controlSize = .small
-            if !line.tunDetail.isEmpty {
-                name.toolTip = line.tunDetail
-            }
-            let switchButton = NSButton(title: line.active ? "当前" : "切换", target: self, action: #selector(switchPressed(_:)))
-            switchButton.identifier = NSUserInterfaceItemIdentifier(line.id)
-            switchButton.bezelStyle = .rounded
-            switchButton.isEnabled = line.enabled && !line.active && !busy
-            let clearButton = NSButton(title: "取消暂停", target: self, action: #selector(unpauseLine(_:)))
-            clearButton.identifier = NSUserInterfaceItemIdentifier(line.id)
-            clearButton.bezelStyle = .rounded
-            clearButton.isHidden = !line.paused
-            let rowView = row(
-                name,
-                NSTextField(labelWithString: port),
-                NSTextField(labelWithString: delay),
-                NSTextField(labelWithString: state),
-                run,
-                start,
-                stop,
-                restart,
-                tunState,
-                tunOn,
-                tunOff,
-                clearButton,
-                switchButton
-            )
-            lineStack.addArrangedSubview(rowView)
+        for line in page.rows {
+            lineStack.addArrangedSubview(lineRow(line))
         }
+    }
+
+    private func lineRow(_ line: HomeLineRow) -> NSStackView {
+        let name = fixedField(line.name, width: line.nameWidth, bold: true)
+        let metric = fixedField(line.metric, width: line.metricWidth, bold: false)
+        let mark = fixedField(line.mark, width: line.markWidth, bold: false)
+        var controls: [NSView] = [name, metric, mark]
+        for item in line.buttons {
+            let button = NSButton(title: item.title, target: self, action: action(for: item.title))
+            button.bezelStyle = .rounded
+            button.controlSize = .small
+            button.font = .systemFont(ofSize: 12)
+            button.identifier = NSUserInterfaceItemIdentifier(item.identifier)
+            button.isEnabled = item.enabled
+            button.isHidden = !item.visible
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.widthAnchor.constraint(equalToConstant: CGFloat(item.width)).isActive = true
+            controls.append(button)
+        }
+        let stack = NSStackView(views: controls)
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = CGFloat(HomeColumn.gap)
+        stack.detachesHiddenViews = false
+        stack.toolTip = line.tooltip.isEmpty ? nil : line.tooltip
+        return stack
+    }
+
+    private func columnRow(titles: Bool, buttons: [HomeButton]) -> NSStackView {
+        _ = buttons
+        let name = fixedField(titles ? HomeColumn.columnTitles[0] : "", width: HomeColumn.name, bold: false)
+        let metric = fixedField(titles ? HomeColumn.columnTitles[1] : "", width: HomeColumn.metric, bold: false)
+        let mark = fixedField(titles ? HomeColumn.columnTitles[2] : "", width: HomeColumn.mark, bold: false)
+        name.textColor = .secondaryLabelColor
+        metric.textColor = .secondaryLabelColor
+        mark.textColor = .secondaryLabelColor
+        var controls: [NSView] = [name, metric, mark]
+        for _ in HomeButtonKind.allCases {
+            let spacer = NSView()
+            spacer.translatesAutoresizingMaskIntoConstraints = false
+            spacer.widthAnchor.constraint(equalToConstant: CGFloat(HomeColumn.button)).isActive = true
+            controls.append(spacer)
+        }
+        let stack = NSStackView(views: controls)
+        stack.orientation = .horizontal
+        stack.spacing = CGFloat(HomeColumn.gap)
+        stack.detachesHiddenViews = false
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        return stack
+    }
+
+    private func fillDetail(_ detail: HomeDetail) {
+        detailWindow.title = detail.title
+        recommendationLabel.stringValue = detail.recommendation
+        analysisView.string = detail.body
+    }
+
+    private func loadDrafts(_ snap: AppSnapshot) {
+        drafts = snap.lines.map { line in
+            ClientSpec(
+                id: line.id,
+                label: line.label,
+                proxyPort: line.port,
+                proxyProtocol: line.proxyProtocol == "socks" ? .socks : .http,
+                apiPort: line.apiPort,
+                enabled: line.enabled,
+                order: line.order,
+                mode: LineEditor.mode(stored: line.mode),
+                scriptPath: line.scriptPath
+            )
+        }
+        reloadPicker()
+        if !drafts.isEmpty {
+            selectedIndex = min(selectedIndex, drafts.count - 1)
+            fillEditor(drafts[selectedIndex])
+        }
+    }
+
+    private func statusRow(_ title: String, _ value: NSTextField) -> NSStackView {
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: 12)
+        label.textColor = .secondaryLabelColor
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.widthAnchor.constraint(equalToConstant: 72).isActive = true
+        value.font = .systemFont(ofSize: 13)
+        value.lineBreakMode = .byTruncatingTail
+        if value !== adviceValue { value.maximumNumberOfLines = 1 }
+        let stack = NSStackView(views: [label, value])
+        stack.orientation = .horizontal
+        stack.alignment = .firstBaseline
+        stack.spacing = 8
+        return stack
+    }
+
+    private func fixedField(_ text: String, width: Int, bold: Bool) -> NSTextField {
+        let field = NSTextField(labelWithString: text)
+        field.font = bold ? .boldSystemFont(ofSize: 13) : .systemFont(ofSize: 12)
+        field.lineBreakMode = .byTruncatingTail
+        field.maximumNumberOfLines = 1
+        field.translatesAutoresizingMaskIntoConstraints = false
+        field.widthAnchor.constraint(equalToConstant: CGFloat(width)).isActive = true
+        return field
+    }
+
+    private func action(for title: String) -> Selector {
+        switch title {
+        case HomeButtonKind.switchLine.rawValue: return #selector(switchPressed(_:))
+        case HomeButtonKind.start.rawValue, HomeButtonKind.quit.rawValue, HomeButtonKind.restart.rawValue:
+            return #selector(lifePressed(_:))
+        case HomeButtonKind.tunOn.rawValue: return #selector(tunOnPressed(_:))
+        case HomeButtonKind.tunOff.rawValue: return #selector(tunOffPressed(_:))
+        default: return #selector(unpauseLine(_:))
+        }
+    }
+
+    private func section(_ title: String) -> NSTextField {
+        let label = NSTextField(labelWithString: title)
+        label.font = .boldSystemFont(ofSize: 15)
+        return label
     }
 
     private func row(_ views: NSView...) -> NSStackView {
@@ -373,12 +558,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     private func labeled(_ title: String, _ field: NSTextField) -> NSStackView {
-        field.frame = NSRect(x: 0, y: 0, width: 220, height: 24)
-        field.widthAnchor.constraint(equalToConstant: 220).isActive = true
+        field.translatesAutoresizingMaskIntoConstraints = false
+        field.widthAnchor.constraint(equalToConstant: 180).isActive = true
         return row(NSTextField(labelWithString: title), field)
     }
 
-    private func scroll(_ text: NSTextView, height: CGFloat) -> NSScrollView {
+    private func textScroll(_ text: NSTextView, height: CGFloat) -> NSScrollView {
         text.isEditable = false
         text.isSelectable = true
         text.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -390,12 +575,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         scroll.documentView = text
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.heightAnchor.constraint(equalToConstant: height).isActive = true
-        scroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 680).isActive = true
+        scroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 560).isActive = true
         return scroll
     }
 
-    private func widen(_ label: NSTextField) {
-        label.preferredMaxLayoutWidth = 700
+    private func widen(_ label: NSTextField, width: CGFloat) {
+        label.preferredMaxLayoutWidth = width
         label.maximumNumberOfLines = 0
         label.lineBreakMode = .byWordWrapping
     }
@@ -439,12 +624,31 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         )
     }
 
-    @objc private func unpauseLine(_ sender: NSButton) {
-        onUnpause(sender.identifier?.rawValue ?? "")
+    @objc private func homeAction(_ sender: NSButton) {
+        switch sender.title {
+        case "选择线路": onPickLine()
+        case "测速": onSpeedtest()
+        case "刷新": onRefresh()
+        case "详细分析": openDetail()
+        default: break
+        }
     }
 
-    @objc private func openSelection() {
-        onPickLine()
+    @objc private func openDetail() {
+        guard let snap = lastSnapshot else { return }
+        fillDetail(HomeBoard.detail(snapshot: snap, report: lastReport))
+        detailWindow.center()
+        detailWindow.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func openSettings() {
+        if let snap = lastSnapshot, !editorDirty { loadDrafts(snap) }
+        settingsWindow.center()
+        settingsWindow.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func unpauseLine(_ sender: NSButton) {
+        onUnpause(sender.identifier?.rawValue ?? "")
     }
 
     @objc private func pickLine(_ sender: NSPopUpButton) {
@@ -527,8 +731,6 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         onTestDetect(drafts[selectedIndex].id)
     }
 
-    @objc private func speed() { onSpeedtest() }
-    @objc private func refreshNow() { onRefresh() }
     @objc private func analyzeNow() { onAnalyze() }
     @objc private func copyLogs() { onCopyLogs() }
     @objc private func copyAnalysis() { onCopyAnalysis() }

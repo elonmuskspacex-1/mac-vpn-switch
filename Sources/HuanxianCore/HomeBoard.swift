@@ -1,0 +1,185 @@
+import Foundation
+
+public enum HomeButtonKind: String, CaseIterable, Equatable {
+    case switchLine = "切换"
+    case start = "启动"
+    case quit = "退出"
+    case restart = "重启"
+    case tunOn = "开 TUN"
+    case tunOff = "关 TUN"
+    case unpause = "取消暂停"
+}
+
+public enum HomeColumn {
+    public static let name = 120
+    public static let metric = 88
+    public static let mark = 40
+    public static let button = 84
+    public static let gap = 6
+    public static let inset = 16
+    public static let windowWidth = inset * 2
+        + name + metric + mark
+        + button * HomeButtonKind.allCases.count
+        + gap * (HomeButtonKind.allCases.count + 2)
+    public static let columnTitles = ["名称", "状态", "当前"]
+    public static let homeActions = ["选择线路", "测速", "刷新", "详细分析"]
+    public static let homeToggles = ["自动换线", "自动 TUN", "自动管理客户端"]
+    public static let settingsTitle = "设置"
+    public static let advancedTitles = ["线路", "开机自启", "全局快捷键", "外部控制", "复制令牌", "外部分析", "切换记录"]
+}
+
+public struct HomeButton: Equatable {
+    public var title: String
+    public var width: Int
+    public var visible: Bool
+    public var enabled: Bool
+    public var identifier: String
+}
+
+public struct HomeLineRow: Equatable {
+    public var id: String
+    public var name: String
+    public var nameWidth: Int
+    public var metric: String
+    public var metricWidth: Int
+    public var mark: String
+    public var markWidth: Int
+    public var buttons: [HomeButton]
+    public var tooltip: String
+}
+
+public struct HomeStatus: Equatable {
+    public var line: String
+    public var connectivity: String
+    public var proxy: String
+    public var recommendation: String
+}
+
+public struct HomePage: Equatable {
+    public var status: HomeStatus
+    public var actions: [String]
+    public var columnTitles: [String]
+    public var rows: [HomeLineRow]
+    public var toggles: [String]
+    public var settingsTitle: String
+    public var includesAnalysisBody: Bool
+    public var includesLog: Bool
+}
+
+public struct HomeDetail: Equatable {
+    public var title: String
+    public var recommendation: String
+    public var body: String
+}
+
+public enum HomeBoard {
+    public static func page(snapshot: AppSnapshot, report: AnalysisReport) -> HomePage {
+        HomePage(
+            status: HomeStatus(
+                line: snapshot.activeLabel.isEmpty ? "未知" : snapshot.activeLabel,
+                connectivity: snapshot.healthy ? "通" : "断",
+                proxy: snapshot.proxy.isEmpty ? "未知" : snapshot.proxy,
+                recommendation: sentence(snapshot: snapshot, report: report)
+            ),
+            actions: HomeColumn.homeActions,
+            columnTitles: HomeColumn.columnTitles,
+            rows: snapshot.lines.sorted { $0.order < $1.order }.map { row($0, busy: snapshot.busy) },
+            toggles: HomeColumn.homeToggles,
+            settingsTitle: HomeColumn.settingsTitle,
+            includesAnalysisBody: false,
+            includesLog: false
+        )
+    }
+
+    public static func detail(snapshot: AppSnapshot, report: AnalysisReport) -> HomeDetail {
+        HomeDetail(
+            title: "详细分析",
+            recommendation: sentence(snapshot: snapshot, report: report),
+            body: AnalysisText.render(report)
+        )
+    }
+
+    public static func sentence(snapshot: AppSnapshot, report: AnalysisReport) -> String {
+        if let label = report.recommendedLabel, !label.isEmpty {
+            let reason = report.reasons.first { $0.hasPrefix(label) && $0.contains("作为首选") }
+            if snapshot.activeLabel == label {
+                if let reason { return "当前 \(label) 就是分析首选。\(reason)" }
+                return "当前 \(label) 就是分析首选。"
+            }
+            if let reason { return "建议切到 \(label)。\(reason)" }
+            return "建议切到 \(label)。"
+        }
+        let ranked = snapshot.lines.filter { $0.enabled && !$0.paused }
+        let byScore = ranked.filter { $0.score != nil }.sorted { left, right in
+            if left.score != right.score { return (left.score ?? 0) > (right.score ?? 0) }
+            return left.order < right.order
+        }
+        if let best = byScore.first, let score = best.score {
+            if best.active || best.label == snapshot.activeLabel {
+                return "当前 \(best.label) 评分最高，\(score) 分。"
+            }
+            return "建议切到 \(best.label)，评分 \(score) 分。"
+        }
+        let byDelay = ranked.filter { $0.reachable == true && $0.latencyMs != nil }.sorted { left, right in
+            if left.latencyMs != right.latencyMs { return (left.latencyMs ?? 0) < (right.latencyMs ?? 0) }
+            return left.order < right.order
+        }
+        if let best = byDelay.first, let milliseconds = best.latencyMs {
+            if best.active || best.label == snapshot.activeLabel {
+                return "当前 \(best.label) 延迟最低，\(milliseconds) ms。"
+            }
+            return "建议切到 \(best.label)，延迟 \(milliseconds) ms。"
+        }
+        if let reason = report.reasons.first, !reason.isEmpty { return reason }
+        return "还没有足够的测速记录。"
+    }
+
+    public static func metric(_ line: LineStatus) -> String {
+        if !line.enabled { return "停用" }
+        if line.paused { return "暂停" }
+        if let score = line.score { return "\(score) 分" }
+        if let milliseconds = line.latencyMs, line.reachable != false { return "\(milliseconds) ms" }
+        if line.reachable == false { return "不可达" }
+        return "未测"
+    }
+
+    private static func row(_ line: LineStatus, busy: Bool) -> HomeLineRow {
+        var notes: [String] = []
+        if !line.runState.isEmpty { notes.append(line.runState) }
+        if !line.pauseReason.isEmpty { notes.append(line.pauseReason) }
+        if !line.scriptError.isEmpty { notes.append(line.scriptError) }
+        if line.tunOn { notes.append("TUN 开") }
+        if !line.tunDetail.isEmpty { notes.append(line.tunDetail) }
+        let buttons = HomeButtonKind.allCases.map { kind -> HomeButton in
+            let visible = kind != .unpause || line.paused
+            let enabled: Bool
+            switch kind {
+            case .switchLine:
+                enabled = line.enabled && !line.active && !busy
+            case .start, .quit, .restart, .unpause:
+                enabled = !busy
+            case .tunOn, .tunOff:
+                enabled = true
+            }
+            let identifier: String
+            switch kind {
+            case .start: identifier = "start:\(line.id)"
+            case .quit: identifier = "quit:\(line.id)"
+            case .restart: identifier = "restart:\(line.id)"
+            default: identifier = line.id
+            }
+            return HomeButton(title: kind.rawValue, width: HomeColumn.button, visible: visible, enabled: enabled, identifier: identifier)
+        }
+        return HomeLineRow(
+            id: line.id,
+            name: line.label,
+            nameWidth: HomeColumn.name,
+            metric: metric(line),
+            metricWidth: HomeColumn.metric,
+            mark: line.active ? "当前" : "",
+            markWidth: HomeColumn.mark,
+            buttons: buttons,
+            tooltip: notes.joined(separator: "\n")
+        )
+    }
+}
