@@ -624,7 +624,7 @@ public final class Engine {
                 controllerPictures[clientID] = picture
                 if clientID == "clash" { lastClashPictureValue = picture }
             }
-            appendLogUnlocked(source: .window, from: "", to: clientID, reason: "切换节点 \(node)", ok: result.code == 0, exitCode: Int(result.code), output: "")
+            _ = appendLogUnlocked(source: .window, from: "", to: clientID, reason: "切换节点 \(node)", ok: result.code == 0, exitCode: Int(result.code), output: "")
         }
         return message
     }
@@ -1520,7 +1520,7 @@ public final class Engine {
         }
         let text = notes.joined(separator: "")
         _ = withLock {
-            appendLogUnlocked(source: .window, from: "", to: row.clients.joined(separator: ","), reason: "导入订阅 \(row.label)", ok: !text.contains("失败") && !text.contains("读不到"), exitCode: 0, output: "")
+            _ = appendLogUnlocked(source: .window, from: "", to: row.clients.joined(separator: ","), reason: "导入订阅 \(row.label)", ok: !text.contains("失败") && !text.contains("读不到"), exitCode: 0, output: "")
         }
         return text
     }

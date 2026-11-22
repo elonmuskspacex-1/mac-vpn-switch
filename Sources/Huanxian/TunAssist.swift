@@ -1,6 +1,11 @@
 import Foundation
 import HuanxianCore
 
+#if canImport(AppKit) && canImport(ApplicationServices)
+import AppKit
+import ApplicationServices
+#endif
+
 /// Sends TUN changes. mihomo uses the controller. SwiftGate uses the accessibility checkbox.
 final class AppTunActor: TunActing {
     let clash: ClashAPIController
