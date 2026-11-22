@@ -81,8 +81,9 @@ public struct ClashPicture: Equatable {
     public var delayMissing: Bool
     public var emptyGroups: [String]
     public var unauthorized: Bool
+    public var listedNodes: [ClashNode]
 
-    public init(apiUp: Bool, selectors: Int, nodes: Int, alive: Int, providerNote: String, delayMissing: Bool, emptyGroups: [String] = [], unauthorized: Bool = false) {
+    public init(apiUp: Bool, selectors: Int, nodes: Int, alive: Int, providerNote: String, delayMissing: Bool, emptyGroups: [String] = [], unauthorized: Bool = false, listedNodes: [ClashNode] = []) {
         self.apiUp = apiUp
         self.selectors = selectors
         self.nodes = nodes
@@ -91,10 +92,21 @@ public struct ClashPicture: Equatable {
         self.delayMissing = delayMissing
         self.emptyGroups = emptyGroups
         self.unauthorized = unauthorized
+        self.listedNodes = listedNodes
     }
 
     public static let unavailable = ClashPicture(apiUp: false, selectors: 0, nodes: 0, alive: 0, providerNote: "", delayMissing: false)
     public static let needsSecret = ClashPicture(apiUp: false, selectors: 0, nodes: 0, alive: 0, providerNote: "", delayMissing: false, unauthorized: true)
+}
+
+public struct ClashNode: Equatable, Codable {
+    public var name: String
+    public var group: String
+
+    public init(name: String, group: String) {
+        self.name = name
+        self.group = group
+    }
 }
 
 public enum ClashJSON {
@@ -105,9 +117,11 @@ public enum ClashJSON {
         var nodes = 0
         var alive = 0
         var emptyGroups: [String] = []
+        var proxies: [String: Any] = [:]
         if let data = proxiesJSON.data(using: .utf8),
            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let proxies = root["proxies"] as? [String: Any] {
+           let decoded = root["proxies"] as? [String: Any] {
+            proxies = decoded
             for (name, value) in proxies {
                 guard let info = value as? [String: Any] else { continue }
                 let type = info["type"] as? String ?? ""
@@ -131,8 +145,47 @@ public enum ClashJSON {
             alive: alive,
             providerNote: note,
             delayMissing: delayStatus == 404,
-            emptyGroups: emptyGroups
+            emptyGroups: emptyGroups,
+            listedNodes: listedNodes(in: proxies)
         )
+    }
+
+    /// Nodes inside GLOBAL and the fullest selector. Empty filter groups stay out of this list.
+    public static func listedNodes(in proxies: [String: Any]) -> [ClashNode] {
+        struct Group {
+            var name: String
+            var names: [String]
+        }
+        var types: [String: String] = [:]
+        var groups: [Group] = []
+        for (name, value) in proxies {
+            guard let info = value as? [String: Any] else { continue }
+            let type = info["type"] as? String ?? ""
+            types[name] = type
+            if type == "Selector" || type == "URLTest" || type == "Fallback" {
+                groups.append(Group(name: name, names: info["all"] as? [String] ?? []))
+            }
+        }
+        func usable(_ name: String) -> Bool {
+            if SubscriptionNodes.isAnnouncement(name) { return false }
+            if let type = types[name], metaTypes.contains(type) { return false }
+            return true
+        }
+        let global = groups.first { $0.name == "GLOBAL" }
+        let main = groups.filter { $0.name != "GLOBAL" }.max { lhs, rhs in
+            lhs.names.filter(usable).count < rhs.names.filter(usable).count
+        }
+        var seen = Set<String>()
+        var listed: [ClashNode] = []
+        for group in [global, main].compactMap({ $0 }) {
+            for name in group.names where usable(name) {
+                let key = group.name + "\u{1f}" + name
+                if seen.insert(key).inserted {
+                    listed.append(ClashNode(name: name, group: group.name))
+                }
+            }
+        }
+        return listed
     }
 }
 

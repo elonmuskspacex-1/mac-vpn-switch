@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var server: LocalAPIServer?
     private var timer: Timer?
     private var pathMonitor: NWPathMonitor?
+    private var selectionTimer: Timer?
 
     override init() {
         let runner = ProcessScriptRunner()
@@ -72,9 +73,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         selectionController.onSwitch = { [weak self] id in self?.switchLine(id, source: .window) }
         selectionController.onUnpause = { [weak self] id in
             self?.engine.unpause(clientID: id)
-            self?.refreshSelection()
+            self?.paintSelection(checking: false)
         }
-        selectionController.onRecheck = { [weak self] in self?.refreshSelection() }
+        selectionController.onRecheck = { [weak self] in self?.showSelection() }
+        selectionController.onClose = { [weak self] in self?.stopSelectionTimer() }
+        windowController.onPickLine = { [weak self] in self?.showSelection() }
+        showWindow()
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
             object: nil,
@@ -409,30 +413,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func showSelection() {
+        paintSelection(checking: false)
         selectionController.show()
-        refreshSelection()
+        stopSelectionTimer()
+        selectionTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
+            self?.paintSelection(checking: true)
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            _ = self.engine.checkNow()
+            DispatchQueue.main.async {
+                self.stopSelectionTimer()
+                self.paintSelection(checking: false)
+            }
+        }
+    }
+
+    private func stopSelectionTimer() {
+        selectionTimer?.invalidate()
+        selectionTimer = nil
+    }
+
+    private func paintSelection(checking: Bool) {
+        let snap = engine.snapshot()
+        let picture = engine.latestClashPicture()
+        let note = picture.map { NativeLogic.clashDetail(portOpen: true, picture: $0) } ?? ""
+        let entries = SelectionList.entries(
+            lines: snap.lines,
+            cards: engine.scoreboard(),
+            nodes: picture?.listedNodes ?? [],
+            clashNote: note,
+            currentID: snap.active
+        )
+        let progress = engine.checkProgress()
+        selectionController.render(entries: entries, done: progress.done, total: progress.total, checking: checking)
     }
 
     private func refreshSelection() {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
-            let snap = self.engine.checkNow()
-            let cards = self.engine.scoreboard()
-            let progress = self.engine.checkProgress()
-            DispatchQueue.main.async {
-                var pauses: [String: String] = [:]
-                for line in snap.lines where line.paused {
-                    pauses[line.id] = line.pauseReason
-                }
-                self.selectionController.render(
-                    cards: cards,
-                    done: progress.done,
-                    total: progress.total,
-                    currentID: snap.active,
-                    pauses: pauses
-                )
-            }
-        }
+        showSelection()
     }
 
     @objc private func showWindow() {

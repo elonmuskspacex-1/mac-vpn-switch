@@ -4,6 +4,10 @@ import HuanxianCore
 #if canImport(AppKit)
 import AppKit
 
+final class TopDocumentView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 final class SelectionWindowController: NSObject {
     let window: NSWindow
     var onSwitch: (String) -> Void = { _ in }
@@ -15,10 +19,8 @@ final class SelectionWindowController: NSObject {
     private let rows = NSStackView()
     private let onlyUp = NSButton(checkboxWithTitle: "只看可用", target: nil, action: nil)
     private let clientFilter = NSPopUpButton()
-    private var cards: [Scorecard] = []
-    private var pauses: [String: String] = [:]
-    private var currentID = ""
-    private var selectedID = ""
+    private var entries: [SelectionEntry] = []
+    private var selectedKey = ""
 
     override init() {
         window = NSWindow(
@@ -30,6 +32,7 @@ final class SelectionWindowController: NSObject {
         window.title = "选择线路"
         window.isReleasedWhenClosed = false
         super.init()
+        window.delegate = self
         onlyUp.target = self
         onlyUp.action = #selector(rebuild)
         clientFilter.target = self
@@ -41,6 +44,7 @@ final class SelectionWindowController: NSObject {
     }
 
     func show() {
+        NSApp.setActivationPolicy(.regular)
         window.center()
         window.makeKeyAndOrderFront(nil)
         if #available(macOS 14, *) {
@@ -50,22 +54,30 @@ final class SelectionWindowController: NSObject {
         }
     }
 
-    func render(cards: [Scorecard], done: Int, total: Int, currentID: String, pauses: [String: String] = [:]) {
-        self.cards = cards
-        self.pauses = pauses
-        self.currentID = currentID
+    func render(entries: [SelectionEntry], done: Int, total: Int, checking: Bool) {
+        self.entries = entries
         let safeTotal = max(total, 1)
         let remaining = max(0, safeTotal - done)
         let eta = Int((Double(remaining) * CheckCatalog.requestTimeout / Double(CheckCatalog.concurrency)).rounded())
-        progressLabel.stringValue = total == 0
-            ? "检测完成"
-            : "正在检测 \(done)/\(total)，约剩 \(eta) 秒"
-        bar.doubleValue = total == 0 ? 1 : Double(done) / Double(safeTotal)
-        if clientFilter.numberOfItems == 0 {
+        if checking && total == 0 {
+            progressLabel.stringValue = "正在准备检测"
+            bar.doubleValue = 0
+        } else if total == 0 || done >= total {
+            progressLabel.stringValue = checking ? "正在检测" : "检测完成"
+            bar.doubleValue = checking ? 0.05 : 1
+        } else {
+            progressLabel.stringValue = "正在检测 \(done)/\(total)，约剩 \(eta) 秒"
+            bar.doubleValue = Double(done) / Double(safeTotal)
+        }
+        let names = Set(entries.filter { $0.node == nil }.map(\.label))
+        if clientFilter.numberOfItems == 0 || clientFilter.numberOfItems == 1 && !names.isEmpty {
+            let selected = clientFilter.titleOfSelectedItem
+            clientFilter.removeAllItems()
             clientFilter.addItem(withTitle: "全部客户端")
-            for name in Set(cards.map(\.clientLabel)).sorted() {
+            for name in names.sorted() {
                 clientFilter.addItem(withTitle: name)
             }
+            if let selected { clientFilter.selectItem(withTitle: selected) }
         }
         rebuildList()
     }
@@ -91,17 +103,30 @@ final class SelectionWindowController: NSObject {
         bar.widthAnchor.constraint(equalToConstant: 760).isActive = true
         stack.addArrangedSubview(progressLabel)
         stack.addArrangedSubview(bar)
-        stack.addArrangedSubview(NSTextField(wrappingLabelWithString: "mihomo 能从本机 9090 读到节点时，会逐个节点检测；切换节点会改 mihomo 的当前选择。小火箭和极连云没有可用的节点接口时，按整个客户端检测。悬停色块可看延迟。"))
+        let hint = NSTextField(wrappingLabelWithString: "单击选中，双击或「切换到选中」才切换。mihomo 能读到节点时会列在客户端下面。暂停的线路可以按恢复。")
+        hint.preferredMaxLayoutWidth = 760
+        stack.addArrangedSubview(hint)
         stack.addArrangedSubview(row(clientFilter, onlyUp))
         rows.orientation = .vertical
         rows.alignment = .leading
         rows.spacing = 4
+        rows.translatesAutoresizingMaskIntoConstraints = false
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.heightAnchor.constraint(equalToConstant: 360).isActive = true
-        scroll.widthAnchor.constraint(equalToConstant: 780).isActive = true
-        scroll.documentView = rows
+        let document = TopDocumentView()
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(rows)
+        scroll.documentView = document
+        NSLayoutConstraint.activate([
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            rows.topAnchor.constraint(equalTo: document.topAnchor, constant: 4),
+            rows.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 4),
+            rows.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -4),
+            rows.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -4),
+        ])
         stack.addArrangedSubview(scroll)
         stack.addArrangedSubview(row(
             button("重新检测", #selector(recheck)),
@@ -118,50 +143,65 @@ final class SelectionWindowController: NSObject {
             view.removeFromSuperview()
         }
         let filter = clientFilter.titleOfSelectedItem ?? "全部客户端"
-        var shown = ScoreRules.rank(cards)
+        var shown = entries
         if filter != "全部客户端" && !filter.isEmpty {
-            shown = shown.filter { $0.clientLabel == filter }
+            let clientIDs = Set(entries.filter { $0.node == nil && $0.label == filter }.map(\.clientID))
+            shown = shown.filter { clientIDs.contains($0.clientID) || ($0.node == nil && $0.label == filter) }
         }
         if onlyUp.state == .on {
-            shown = shown.filter { $0.score >= 60 }
+            shown = shown.filter { entry in
+                if entry.node != nil { return true }
+                if entry.paused { return true }
+                if entry.scoreText == "未测" { return true }
+                let digits = entry.scoreText.prefix { $0.isNumber }
+                return (Int(digits) ?? 0) >= 60
+            }
         }
         if shown.isEmpty {
-            rows.addArrangedSubview(NSTextField(labelWithString: "还没有检测结果"))
+            rows.addArrangedSubview(NSTextField(labelWithString: "没有可显示的线路"))
             return
         }
-        for (index, card) in shown.enumerated() {
-            let recommended = index == 0 ? "推荐  " : ""
-            let current = card.key.clientID == currentID && card.key.node == nil ? "当前  " : ""
-            let delay = card.averageLatencyMs.map { "\($0) ms" } ?? "—"
-            let paused = pauses[card.key.clientID].map { "  \($0)" } ?? ""
-            let title = NSTextField(labelWithString: "\(index + 1)  \(recommended)\(current)\(card.clientLabel)  \(card.label)  \(card.score) 分 \(card.band)  \(delay)\(paused)")
-            let dots = siteDots(card.sites)
-            let line = row(title, dots)
-            line.identifier = NSUserInterfaceItemIdentifier(card.key.clientID)
-            let click = NSClickGestureRecognizer(target: self, action: #selector(openRow(_:)))
-            click.numberOfClicksRequired = 2
-            line.addGestureRecognizer(click)
+        for entry in shown {
+            let mark = entry.current ? "当前  " : ""
+            let title = NSTextField(wrappingLabelWithString: "\(mark)\(entry.label)  \(entry.scoreText)  \(entry.detail)")
+            title.preferredMaxLayoutWidth = 620
+            title.maximumNumberOfLines = 3
+            let line = row(title)
+            line.identifier = NSUserInterfaceItemIdentifier(storageKey(entry))
+            line.wantsLayer = true
+            line.layer?.cornerRadius = 4
+            if storageKey(entry) == selectedKey {
+                line.layer?.backgroundColor = NSColor.selectedControlColor.cgColor
+            }
+            let select = NSClickGestureRecognizer(target: self, action: #selector(selectRow(_:)))
+            select.numberOfClicksRequired = 1
+            line.addGestureRecognizer(select)
+            let open = NSClickGestureRecognizer(target: self, action: #selector(openRow(_:)))
+            open.numberOfClicksRequired = 2
+            line.addGestureRecognizer(open)
+            if entry.paused && entry.node == nil {
+                let restore = button("恢复", #selector(restoreRow(_:)))
+                restore.identifier = NSUserInterfaceItemIdentifier(entry.clientID)
+                line.addArrangedSubview(restore)
+            }
             rows.addArrangedSubview(line)
         }
     }
 
-    private func siteDots(_ sites: [SiteOutcome]) -> NSStackView {
-        let stack = NSStackView()
-        stack.orientation = .horizontal
-        stack.spacing = 3
-        for site in sites {
-            let box = NSTextField(labelWithString: site.up ? "通" : "断")
-            box.textColor = site.up ? .systemGreen : .systemRed
-            box.toolTip = "\(site.id) \(site.up ? "通" : "断") \(site.latencyMs.map { "\($0) ms" } ?? "")"
-            stack.addArrangedSubview(box)
-        }
-        return stack
+    private func storageKey(_ entry: SelectionEntry) -> String {
+        if let node = entry.node, !node.isEmpty { return entry.clientID + "\u{1f}" + node }
+        return entry.clientID
+    }
+
+    private func clientID(from key: String) -> String {
+        key.split(separator: "\u{1f}").first.map(String.init) ?? key
     }
 
     private func row(_ views: NSView...) -> NSStackView {
         let stack = NSStackView(views: views)
         stack.orientation = .horizontal
         stack.spacing = 8
+        stack.alignment = .centerY
         return stack
     }
 
@@ -177,13 +217,28 @@ final class SelectionWindowController: NSObject {
         onClose()
     }
     @objc private func switchSelected() {
-        guard !selectedID.isEmpty else { return }
-        onSwitch(selectedID)
+        guard !selectedKey.isEmpty else { return }
+        onSwitch(clientID(from: selectedKey))
+    }
+    @objc private func selectRow(_ sender: NSClickGestureRecognizer) {
+        guard let key = sender.view?.identifier?.rawValue else { return }
+        selectedKey = key
+        rebuildList()
     }
     @objc private func openRow(_ sender: NSClickGestureRecognizer) {
-        guard let id = sender.view?.identifier?.rawValue else { return }
-        selectedID = id
-        onSwitch(id)
+        guard let key = sender.view?.identifier?.rawValue else { return }
+        selectedKey = key
+        onSwitch(clientID(from: key))
+    }
+    @objc private func restoreRow(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue else { return }
+        onUnpause(id)
+    }
+}
+
+extension SelectionWindowController: NSWindowDelegate {
+    func windowWillClose(_ notification: Notification) {
+        onClose()
     }
 }
 #endif

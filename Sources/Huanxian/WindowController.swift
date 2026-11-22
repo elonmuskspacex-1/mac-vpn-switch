@@ -10,6 +10,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     var onRefresh: () -> Void = {}
     var onSwitch: (String) -> Void = { _ in }
     var onUnpause: (String) -> Void = { _ in }
+    var onPickLine: () -> Void = {}
     var onAuto: (Bool) -> Void = { _ in }
     var onLaunch: (Bool) -> Void = { _ in }
     var onHotkey: (Bool) -> Void = { _ in }
@@ -100,6 +101,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     func show() {
+        NSApp.setActivationPolicy(.regular)
         window.center()
         window.makeKeyAndOrderFront(nil)
         if #available(macOS 14, *) {
@@ -111,6 +113,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         sender.orderOut(nil)
+        NSApp.setActivationPolicy(.accessory)
         return false
     }
 
@@ -202,6 +205,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         let title = NSTextField(labelWithString: "换线")
         title.font = NSFont.boldSystemFont(ofSize: 20)
         stack.addArrangedSubview(title)
+        stack.addArrangedSubview(button("选择线路", #selector(openSelection)))
         widen(statusLabel)
         widen(explainLabel)
         widen(ruleLabel)
@@ -264,8 +268,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             if !line.enabled { title += " · 已停用" }
             if line.paused { title += " · \(line.pauseReason)" }
             if !line.scriptError.isEmpty { title += "  \(line.scriptError)" }
-            let name = NSTextField(labelWithString: title)
+            let name = NSTextField(wrappingLabelWithString: title)
             name.font = NSFont.boldSystemFont(ofSize: 13)
+            name.preferredMaxLayoutWidth = 460
+            name.maximumNumberOfLines = 4
             let port = line.apiPort.map { "127.0.0.1:\(line.port)（API \($0) 不调用）" } ?? "127.0.0.1:\(line.port)"
             let delay: String
             if let ms = line.latencyMs {
@@ -402,6 +408,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     @objc private func unpauseLine(_ sender: NSButton) {
         onUnpause(sender.identifier?.rawValue ?? "")
+    }
+
+    @objc private func openSelection() {
+        onPickLine()
     }
 
     @objc private func pickLine(_ sender: NSPopUpButton) {

@@ -50,6 +50,7 @@ public final class Engine {
     private var clashProviderName = "default"
     private var pauses: [String: LinePause] = [:]
     private var probePausedAnyway = false
+    private var lastClashPictureValue: ClashPicture?
 
     public init(
         scripts: ScriptRunning,
@@ -366,13 +367,22 @@ public final class Engine {
         return withLock { applyObservations(found) }
     }
 
+    public func latestClashPicture() -> ClashPicture? {
+        withLock { lastClashPictureValue }
+    }
+
     private func clashPicture(for rows: [ClientSpec], system: SystemView) -> ClashPicture? {
         guard let clash = rows.first(where: { $0.id == "clash" && $0.enabled }), let port = clash.apiPort else { return nil }
+        let picture: ClashPicture?
         if system.listener(port: port) == nil {
-            if system.listener(port: clash.proxyPort) != nil { return .unavailable }
-            return nil
+            picture = system.listener(port: clash.proxyPort) != nil ? .unavailable : nil
+        } else {
+            picture = clashPictures?.picture(port: port, secret: clashAPISecret(system: system))
         }
-        return clashPictures?.picture(port: port, secret: clashAPISecret(system: system))
+        if let picture {
+            withLock { lastClashPictureValue = picture }
+        }
+        return picture
     }
 
     private func clashAPISecret(system: SystemView) -> String? {
