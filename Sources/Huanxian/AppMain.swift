@@ -54,7 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             native: DarwinNativeControl(),
             fetcher: DirectSubscriptionFetcher(),
             links: WorkspaceLinkOpener(),
-            clashPictures: ClashAPIController()
+            clashPictures: ClashAPIController(),
+            portClassifier: LoopbackPortClassifier()
         )
         windowController = MainWindowController()
         super.init()
@@ -432,7 +433,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             for (index, job) in jobs.enumerated() {
                 if generation != self.delayGeneration { return }
-                _ = self.engine.measurePickerDelay(clientID: job.clientID, node: job.node)
+                _ = self.engine.measurePickerDelay(clientID: job.clientID, node: job.node, port: job.port)
                 DispatchQueue.main.async {
                     guard generation == self.delayGeneration else { return }
                     self.paintPicker(measuring: true, done: index + 1, total: jobs.count)
@@ -463,6 +464,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.title = "换线·切"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
+            if row.port > 0 {
+                let attempt = self.engine.switchListener(clientID: row.clientID, port: row.port, source: .window)
+                DispatchQueue.main.async {
+                    self.applyTitle(attempt.status)
+                    self.render(attempt.status)
+                    if self.selectionController.window.isVisible {
+                        self.paintPicker(measuring: false, done: 0, total: 0)
+                    }
+                }
+                return
+            }
             if row.kind == .node {
                 _ = self.engine.selectMihomoNode(clientID: row.clientID, group: row.group, node: row.node)
             }

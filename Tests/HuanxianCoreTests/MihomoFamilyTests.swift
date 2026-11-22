@@ -43,6 +43,92 @@ final class MihomoFamilyTests: XCTestCase {
         XCTAssertFalse(encoded.contains(marker))
     }
 
+    func testSwiftGateStdinCoreSplitsControllerAndNodeListeners() {
+        let command = "/Applications/SwiftGate.app/Contents/Resources/binary/darwin/arm64/core -d /Users/x/Library/Application Support/ShuttleClient/profiles/abc/mihomo -f -"
+        let records = [ProcessRecord(pid: 7, name: "core", command: command)]
+        let tcp = [7898, 55440, 55441, 55442, 55450, 55466].map { PortListener(port: $0, process: "core", pid: 7) }
+        let probes: [Int: PortRole] = [
+            7898: PortRole(unauthorized: false, proxyAlive: true),
+            55440: PortRole(unauthorized: true, proxyAlive: false),
+            55441: PortRole(unauthorized: false, proxyAlive: false),
+            55442: PortRole(unauthorized: false, proxyAlive: true),
+            55450: PortRole(unauthorized: false, proxyAlive: true),
+            55466: PortRole(unauthorized: false, proxyAlive: true),
+        ]
+        let found = MihomoFamily.discover(records: records, tcp: tcp, unix: [], configs: ["-": "secret: hidden"], probes: probes)
+        let gate = found[0]
+        XCTAssertEqual(gate.clientID, "swiftgate")
+        XCTAssertTrue(gate.bundleID.hasPrefix("com.shuttle.client."))
+        XCTAssertEqual(gate.mixedPort, 7898)
+        XCTAssertEqual(gate.controllerPort, 55440)
+        XCTAssertEqual(gate.secret, "")
+        XCTAssertEqual(gate.nodePorts, [55442, 55450, 55466])
+        XCTAssertEqual(gate.note, "控制接口需要密钥，SwiftGate 不公开")
+        XCTAssertTrue(ListenerLayout.isController(status: 401, body: #"{"message":"Unauthorized"}"#))
+        let generic = ListenerLayout.split(
+            listening: [7890, 9090, 21001, 21002, 21003],
+            probes: [
+                7890: PortRole(unauthorized: false, proxyAlive: true),
+                9090: PortRole(unauthorized: true, proxyAlive: false),
+                21001: PortRole(unauthorized: false, proxyAlive: true),
+                21002: PortRole(unauthorized: false, proxyAlive: true),
+                21003: PortRole(unauthorized: false, proxyAlive: true),
+            ],
+            preferredMixed: 0,
+            knownController: 0
+        )
+        XCTAssertEqual(generic.controller, 9090)
+        XCTAssertEqual(generic.mixed, 7890)
+        XCTAssertEqual(generic.nodes, [21001, 21002, 21003])
+    }
+
+    func testSwiftGateNodeClickUsesThatPortAndFallsBackToMixed() {
+        let dir = makeTempDir()
+        ClientCatalog.save([
+            ClientSpec(id: "swiftgate", label: "SwiftGate", proxyPort: 0, proxyProtocol: .http, apiPort: nil, enabled: true, order: 0, mode: .native, scriptPath: ""),
+        ], to: AppPaths(root: dir).clients)
+        let command = "/Applications/SwiftGate.app/Contents/Resources/binary/darwin/arm64/core -d /Users/x/Library/Application Support/ShuttleClient/profiles/abc/mihomo -f -"
+        let native = FamilyNative()
+        native.view = SystemView(
+            listeners: [7898, 55440, 55441, 55442, 55450].map { PortListener(port: $0, process: "core", pid: 7) },
+            processes: ["core"],
+            records: [ProcessRecord(pid: 7, name: "core", command: command)]
+        )
+        let pictures = SecretRecordingClash()
+        let engine = Engine(
+            scripts: FakeCtl(fields: [:]),
+            prober: FakeProber(),
+            paths: AppPaths(root: dir),
+            native: native,
+            clashPictures: pictures,
+            portClassifier: FixedPorts([
+                7898: PortRole(unauthorized: false, proxyAlive: true),
+                55440: PortRole(unauthorized: true, proxyAlive: false),
+                55441: PortRole(unauthorized: false, proxyAlive: false),
+                55442: PortRole(unauthorized: false, proxyAlive: true),
+                55450: PortRole(unauthorized: false, proxyAlive: true),
+            ])
+        )
+        _ = engine.tick()
+        let line = engine.snapshot().lines.first { $0.id == "swiftgate" }
+        XCTAssertTrue(line?.scriptError.contains("SwiftGate 不公开") == true)
+        XCTAssertFalse(line?.scriptError.contains("9090") == true)
+        XCTAssertTrue(pictures.secrets.isEmpty)
+        let nodes = engine.controllerViews().first { $0.clientID == "swiftgate" }?.nodes ?? []
+        XCTAssertEqual(nodes.map(\.name), ["节点 55442", "节点 55450"])
+        XCTAssertEqual(nodes.first?.port, 55442)
+        let moved = engine.switchListener(clientID: "swiftgate", port: 55442, source: .window)
+        XCTAssertTrue(moved.ok)
+        XCTAssertEqual(native.applied.last?.0, 55442)
+        XCTAssertTrue(pictures.selects.isEmpty)
+        native.view.listeners = [7898, 55440].map { PortListener(port: $0, process: "core", pid: 7) }
+        let fallback = engine.switchListener(clientID: "swiftgate", port: 55442, source: .window)
+        XCTAssertTrue(fallback.ok)
+        XCTAssertEqual(native.applied.last?.0, 7898)
+        XCTAssertTrue(engine.logsText().contains("已变"))
+        XCTAssertFalse(engine.logsText().contains("secure-storage"))
+    }
+
     func testExistingClientsStayAndSuggestionsAreNotEnabled() throws {
         let dir = makeTempDir()
         let url = dir.appendingPathComponent("clients.json")
@@ -141,6 +227,16 @@ private final class FamilyNative: NativeControlling {
     }
     func openApplication(_ name: String) -> CtlResult { CtlResult(code: 0, stdout: name, stderr: "") }
     func openBundle(_ bundleID: String) -> CtlResult { CtlResult(code: 0, stdout: bundleID, stderr: "") }
+}
+
+private final class FixedPorts: PortClassifying {
+    var roles: [Int: PortRole]
+    init(_ roles: [Int: PortRole]) { self.roles = roles }
+    func classify(ports: [Int]) -> [Int: PortRole] {
+        var found: [Int: PortRole] = [:]
+        for port in ports { if let role = roles[port] { found[port] = role } }
+        return found
+    }
 }
 
 private final class FamilySites: SiteChecking {

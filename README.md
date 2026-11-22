@@ -13,7 +13,7 @@ Mac 菜单栏 App。在小火箭、mihomo、极连云之间查看状态、测速
 | 小火箭 | `shadowrocket` | 1082（socks） | 系统 SOCKS 是 `127.0.0.1:1082`，或网络扩展 `MacPacketTunnel` 把默认路由指到 `utun` 的 `198.18.0.1/24`（系统代理可以是关的）。1082 由 `MacPacketTunnel` 监听不算被别人占用。切的时候打开 App，再把 SOCKS 指到 1082 |
 | mihomo | `clash` | 7890（http），控制器 9090 | 系统 HTTP/HTTPS 是 `127.0.0.1:7890`。9090 用来看节点和刷新订阅。密钥按环境变量、钥匙串 `clash.apiSecret`、`clash.secret`、再从 mihomo 配置的 `secret:` 读取，只放在内存里，不写日志。401 显示「9090 需要密钥」，连不上才显示没有响应 |
 | 极连云 | `jilianyun` | 运行时发现 | 找 `jilianyunCore` 的启动参数和它监听的端口。配置文件是加密的，不解密。读到控制器就列节点，读不到就按整个客户端。进程在但没监听，显示「客户端未连接」 |
-| SwiftGate | `swiftgate` | 运行时发现 | 找 `SwiftGate.app` 里的 `core`。没有公开的配置格式，按进程参数和监听端口发现 mixed-port、TCP 或 unix socket 控制器。未运行显示「客户端未连接」 |
+| SwiftGate | `swiftgate` | 运行时发现，实测主端口 7898 | `core` 用 `-f -` 从标准输入读配置，磁盘上没有 config.yaml。`/version` 返回 Unauthorized 的端口是控制器，密钥不公开，也不去读 secure-storage。其余一排端口是每个节点一个监听，选择线路里显示成「节点 端口号」，点一下把系统代理指到那个端口；端口没了就回到 7898。 |
 
 权限：改当前登录用户的系统代理通常不用管理员；如果 `networksetup` 报权限不足，界面会说明。小火箭的网络扩展只能你自己在系统设置里允许。`lsof` 看谁占着端口、访问本机 9090，都不用管理员。辅助功能是另一项授权，只在填写登录框时才会要。
 

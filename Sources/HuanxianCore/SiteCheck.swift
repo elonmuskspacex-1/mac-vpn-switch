@@ -380,3 +380,77 @@ public final class ProxySiteChecker: SiteChecking {
         return SiteSample(target: target, status: box.status, latencyMs: nil, error: box.message ?? "不通")
     }
 }
+
+/// Classifies loopback listeners. `/version` Unauthorized marks the controller. A generate_204 through the port marks a mixed listener. Secrets are never read.
+public final class LoopbackPortClassifier: PortClassifying {
+    public init() {}
+
+    public func classify(ports: [Int]) -> [Int: PortRole] {
+        let box = RoleBox()
+        let group = DispatchGroup()
+        for port in Set(ports) where (1...65535).contains(port) {
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                let version = Self.get(url: "http://127.0.0.1:\(port)/version", proxy: nil)
+                let unauthorized = ListenerLayout.isController(status: version.status, body: version.body)
+                let alive = unauthorized ? false : Self.proxyAlive(port: port)
+                box.set(port, PortRole(unauthorized: unauthorized, proxyAlive: alive))
+                group.leave()
+            }
+        }
+        _ = group.wait(timeout: .now() + 8)
+        return box.values
+    }
+
+    private static func proxyAlive(port: Int) -> Bool {
+        let loaded = get(url: "http://www.gstatic.com/generate_204", proxy: port)
+        return loaded.status == 204 || loaded.status == 200
+    }
+
+    private static func get(url: String, proxy: Int?) -> (status: Int, body: String) {
+        guard let target = URL(string: url) else { return (0, "") }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 0.8
+        config.timeoutIntervalForResource = 1
+        if let proxy {
+            config.connectionProxyDictionary = [
+                "HTTPEnable": 1,
+                "HTTPProxy": "127.0.0.1",
+                "HTTPPort": proxy,
+                "HTTPSEnable": 1,
+                "HTTPSProxy": "127.0.0.1",
+                "HTTPSPort": proxy,
+            ]
+        }
+        let session = URLSession(configuration: config)
+        var request = URLRequest(url: target)
+        request.timeoutInterval = 0.8
+        let semaphore = DispatchSemaphore(value: 0)
+        let box = ResultBox()
+        session.dataTask(with: request) { data, response, _ in
+            box.status = (response as? HTTPURLResponse)?.statusCode
+            box.data = data
+            semaphore.signal()
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 1.2)
+        session.invalidateAndCancel()
+        let body = box.data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        return (box.status ?? 0, body)
+    }
+}
+
+private final class RoleBox {
+    private let lock = NSLock()
+    private var roles: [Int: PortRole] = [:]
+    func set(_ port: Int, _ role: PortRole) {
+        lock.lock()
+        roles[port] = role
+        lock.unlock()
+    }
+    var values: [Int: PortRole] {
+        lock.lock()
+        let copy = roles
+        lock.unlock()
+        return copy
+    }
+}

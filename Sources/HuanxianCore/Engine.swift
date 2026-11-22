@@ -15,6 +15,7 @@ public final class Engine {
     private let fetcher: SubscriptionFetching?
     private let links: LinkOpening?
     private let clashPictures: ClashPicturing?
+    private let portClassifier: PortClassifying?
     private let lock = NSLock()
     private let op = NSLock()
 
@@ -70,7 +71,8 @@ public final class Engine {
         native: NativeControlling? = nil,
         fetcher: SubscriptionFetching? = nil,
         links: LinkOpening? = nil,
-        clashPictures: ClashPicturing? = nil
+        clashPictures: ClashPicturing? = nil,
+        portClassifier: PortClassifying? = nil
     ) {
         self.scripts = scripts
         self.prober = prober
@@ -86,6 +88,7 @@ public final class Engine {
         self.fetcher = fetcher
         self.links = links
         self.clashPictures = clashPictures
+        self.portClassifier = portClassifier
         FileStore.ensureDirectory(paths.root)
         let scriptPath = vpnCtlPath ?? CtlPath.resolve(env: self.env, home: NSHomeDirectory())
         self.clients = ClientCatalog.loadOrCreate(at: paths.clients, vpnCtlPath: scriptPath)
@@ -255,6 +258,20 @@ public final class Engine {
         }
     }
 
+    public func switchListener(clientID: String, port: Int, source: SwitchOrigin) -> SwitchAttempt {
+        if source != .auto {
+            withLock { manualPending += 1 }
+        }
+        defer {
+            if source != .auto {
+                withLock { manualPending -= 1 }
+            }
+        }
+        op.lock()
+        defer { op.unlock() }
+        return performHoldingOp(client: clientID, source: source, reason: "节点端口 \(port)", listenerPort: port)
+    }
+
     public func switchLine(_ client: String, source: SwitchOrigin, reason: String?) -> SwitchAttempt {
         if source != .auto {
             withLock { manualPending += 1 }
@@ -266,7 +283,7 @@ public final class Engine {
         }
         op.lock()
         defer { op.unlock() }
-        return performHoldingOp(client: client, source: source, reason: reason)
+        return performHoldingOp(client: client, source: source, reason: reason, listenerPort: nil)
     }
 
     public func cycle(source: SwitchOrigin) -> SwitchAttempt {
@@ -359,17 +376,23 @@ public final class Engine {
         let rows = withLock { clients }
         let timeout = withLock { config.scriptTimeoutSeconds }
         let system = native.readSystem()
+        let configs = readableConfigs(system)
+        let records = system.records.isEmpty
+            ? system.commandLines.map { ProcessRecord(pid: 0, name: "", command: $0) }
+            : system.records
         let discovered = MihomoFamily.discover(
-            records: system.records,
+            records: records,
             tcp: system.listeners,
             unix: system.unixSockets,
-            configs: readableConfigs(system)
+            configs: configs,
+            probes: classified(records: records, tcp: system.listeners, configs: configs)
         )
         withLock { endpoints = discovered }
         let picture = clashPicture(for: rows, system: system, endpoints: discovered)
         var pictures: [String: ClashPicture] = [:]
         if let picture { pictures["clash"] = picture }
         for endpoint in discovered where endpoint.clientID != "clash" {
+            if endpoint.secret.isEmpty && endpoint.note.contains("需要密钥") { continue }
             if let shot = controllerPicture(endpoint) { pictures[endpoint.clientID] = shot }
         }
         withLock { controllerPictures = pictures }
@@ -391,10 +414,34 @@ public final class Engine {
 
     public func controllerViews() -> [(clientID: String, note: String, nodes: [ClashNode])] {
         withLock {
-            controllerPictures.map { id, picture in
-                (id, NativeLogic.clashDetail(portOpen: true, picture: picture), picture.listedNodes)
+            var seen = Set<String>()
+            var rows: [(clientID: String, note: String, nodes: [ClashNode])] = []
+            for (id, picture) in controllerPictures {
+                seen.insert(id)
+                var nodes = picture.listedNodes
+                if !nodes.contains(where: \.selectable) {
+                    nodes.append(contentsOf: listenerNodesUnlocked(clientID: id))
+                }
+                rows.append((id, NativeLogic.clashDetail(portOpen: true, picture: picture), nodes))
             }
+            for endpoint in endpoints where !seen.contains(endpoint.clientID) && !endpoint.nodePorts.isEmpty {
+                rows.append((endpoint.clientID, endpoint.note, listenerNodesUnlocked(clientID: endpoint.clientID)))
+            }
+            return rows
         }
+    }
+
+    private func listenerNodesUnlocked(clientID: String) -> [ClashNode] {
+        guard let endpoint = endpoints.first(where: { $0.clientID == clientID }) else { return [] }
+        let current = observations[clientID]?.isCurrent == true
+        let currentPort = Self.portNumber(observations[clientID]?.proxy ?? "")
+        return endpoint.nodePorts.map { port in
+            ClashNode(name: "节点 \(port)", group: "listener", selectable: true, selected: current && port == currentPort, port: port)
+        }
+    }
+
+    private static func portNumber(_ proxy: String) -> Int {
+        Int(proxy.split(separator: ":").last.map(String.init) ?? "") ?? 0
     }
 
     public func selectMihomoNode(clientID: String, group: String, node: String) -> String {
@@ -431,7 +478,7 @@ public final class Engine {
     }
 
     /// One generate_204 through the client port, or one controller `/delay` for a node. Does not score sites or switch.
-    public func measurePickerDelay(clientID: String, node: String) -> StoredDelay {
+    public func measurePickerDelay(clientID: String, node: String, port: Int = 0) -> StoredDelay {
         let context = withLock { () -> (endpoint: MihomoEndpoint?, port: Int, proto: ProxyProtocol) in
             let endpoint = endpoints.first { $0.clientID == clientID }
             let spec = clients.first { $0.id == clientID }
@@ -440,7 +487,10 @@ public final class Engine {
             return (endpoint, port, spec?.proxyProtocol ?? .http)
         }
         let sample: StoredDelay
-        if !node.isEmpty {
+        if port > 0 {
+            let probe = prober.measure(client: clientID, port: port, proxyProtocol: context.proto, timeout: 5)
+            sample = StoredDelay(clientID: clientID, node: node, milliseconds: probe.latencyMs, timedOut: probe.latencyMs == nil)
+        } else if !node.isEmpty {
             if let endpoint = context.endpoint, let clashPictures,
                endpoint.controllerPort > 0 || !endpoint.controllerSocket.isEmpty {
                 let result = clashPictures.nodeDelay(
@@ -483,7 +533,7 @@ public final class Engine {
         for record in sources {
             let launch = MihomoFamily.parseLaunch(record.command)
             var paths: [String] = []
-            if !launch.file.isEmpty { paths.append(launch.file) }
+            if !launch.file.isEmpty && launch.file != "-" { paths.append(launch.file) }
             if !launch.dir.isEmpty {
                 paths.append(launch.dir + "/config.yaml")
                 paths.append(launch.dir + "/config.yml")
@@ -495,6 +545,30 @@ public final class Engine {
             }
         }
         return configs
+    }
+
+    private func rediscover() -> [MihomoEndpoint] {
+        let system = native.readSystem()
+        let configs = readableConfigs(system)
+        let records = system.records.isEmpty
+            ? system.commandLines.map { ProcessRecord(pid: 0, name: "", command: $0) }
+            : system.records
+        let found = MihomoFamily.discover(
+            records: records,
+            tcp: system.listeners,
+            unix: system.unixSockets,
+            configs: configs,
+            probes: classified(records: records, tcp: system.listeners, configs: configs)
+        )
+        withLock { endpoints = found }
+        return found
+    }
+
+    private func classified(records: [ProcessRecord], tcp: [PortListener], configs: [String: String]) -> [Int: PortRole] {
+        guard let portClassifier else { return [:] }
+        let ports = MihomoFamily.portsToClassify(records: records, tcp: tcp, configs: configs)
+        if ports.isEmpty { return [:] }
+        return portClassifier.classify(ports: ports)
     }
 
     private func clashPicture(for rows: [ClientSpec], system: SystemView, endpoints: [MihomoEndpoint]) -> ClashPicture? {
@@ -581,7 +655,7 @@ public final class Engine {
         }
     }
 
-    private func performHoldingOp(client: String, source: SwitchOrigin, reason: String?) -> SwitchAttempt {
+    private func performHoldingOp(client: String, source: SwitchOrigin, reason: String?, listenerPort: Int? = nil) -> SwitchAttempt {
         let prepared = withLock { () -> (SwitchAttempt?, ClientSpec?, String) in
             let active = currentSummaryUnlocked().id
             let spec = clients.first { $0.id == client }
@@ -594,7 +668,7 @@ public final class Engine {
                 freshProbe: fresh,
                 known: spec != nil,
                 enabled: spec?.enabled ?? false
-            ) {
+            ), !(listenerPort != nil && rejection.error == "already_active") {
                 let entry = rejection.error == "cooldown" || rejection.error == "target_down"
                     ? appendLogUnlocked(
                         source: source,
@@ -631,7 +705,7 @@ public final class Engine {
         if source != .auto && source != .detect {
             withLock { pauses[client] = LinePause() }
         }
-        let why = reason ?? defaultReason(source)
+        var why = reason ?? defaultReason(source)
         let timeout = withLock { config.scriptTimeoutSeconds }
         withLock { busy = true }
         let switched: CtlResult
@@ -645,11 +719,30 @@ public final class Engine {
             switched = scripts.run(scriptPath: spec.scriptPath, args: args, timeout: timeout)
         } else {
             let system = native.readSystem()
-            let endpoint = withLock { endpoints.first { $0.clientID == spec.id } }
-            let port = (endpoint?.mixedPort ?? 0) > 0 ? endpoint!.mixedPort : spec.proxyPort
+            var endpoint = withLock { endpoints.first { $0.clientID == spec.id } }
+            var port = (endpoint?.mixedPort ?? 0) > 0 ? endpoint!.mixedPort : spec.proxyPort
+            if let listenerPort {
+                let pid = endpoint?.pid ?? 0
+                func owned(_ view: SystemView, pid: Int) -> [Int] {
+                    view.listeners.filter { pid == 0 || $0.pid == pid }.map(\.port)
+                }
+                if owned(system, pid: pid).contains(listenerPort) {
+                    port = listenerPort
+                } else {
+                    let refreshed = rediscover()
+                    endpoint = refreshed.first { $0.clientID == spec.id }
+                    let nextPID = endpoint?.pid ?? pid
+                    if owned(native.readSystem(), pid: nextPID).contains(listenerPort) {
+                        port = listenerPort
+                    } else if let mixed = endpoint?.mixedPort, mixed > 0 {
+                        port = mixed
+                        why = "节点端口 \(listenerPort) 已变，改用 \(mixed)"
+                    }
+                }
+            }
             let family = spec.id == "jilianyun" || spec.id == "swiftgate" || spec.id == "clashverge" || (spec.id == "clash" && endpoint != nil)
             if family {
-                let listening = port > 0 && system.listener(port: port) != nil
+                let listening = port > 0 && native.readSystem().listener(port: port) != nil
                 if !listening {
                     let bundle = endpoint?.bundleID ?? MihomoFamily.bundleID(for: spec.id)
                     if !bundle.isEmpty { _ = native.openBundle(bundle) }

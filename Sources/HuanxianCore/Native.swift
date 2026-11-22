@@ -138,12 +138,15 @@ public struct ClashNode: Equatable, Codable {
     public var group: String
     public var selectable: Bool
     public var selected: Bool
+    /// Non-zero when this row is a per-node listener and switching sets the system proxy to this port.
+    public var port: Int
 
-    public init(name: String, group: String, selectable: Bool = true, selected: Bool = false) {
+    public init(name: String, group: String, selectable: Bool = true, selected: Bool = false, port: Int = 0) {
         self.name = name
         self.group = group
         self.selectable = selectable
         self.selected = selected
+        self.port = port
     }
 }
 
@@ -462,6 +465,7 @@ public enum NativeLogic {
             let processUp = processRunning(client, system) || endpoint?.running == true
             var current = isCurrent(client, system)
             if let endpoint, proxyMatches(system, port: endpoint.mixedPort) { current = true }
+            if let endpoint, endpoint.nodePorts.contains(where: { proxyMatches(system, port: $0) }) { current = true }
             if let endpoint, endpoint.tun, system.defaultInterface.lowercased().hasPrefix("utun"), !system.httpEnabled, !system.httpsEnabled, !system.socksEnabled, !system.processes.contains(where: { $0.lowercased().contains("macpacket") }) {
                 current = true
             }

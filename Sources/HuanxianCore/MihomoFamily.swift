@@ -12,6 +12,8 @@ public struct MihomoEndpoint: Equatable {
     public var secret: String
     public var tun: Bool
     public var note: String
+    /// Per-node mixed listeners. Empty when the controller can list real nodes.
+    public var nodePorts: [Int]
 
     public init(
         clientID: String,
@@ -24,7 +26,8 @@ public struct MihomoEndpoint: Equatable {
         controllerSocket: String,
         secret: String,
         tun: Bool,
-        note: String
+        note: String,
+        nodePorts: [Int] = []
     ) {
         self.clientID = clientID
         self.label = label
@@ -37,6 +40,68 @@ public struct MihomoEndpoint: Equatable {
         self.secret = secret
         self.tun = tun
         self.note = note
+        self.nodePorts = nodePorts
+    }
+}
+
+public struct PortRole: Equatable {
+    public var unauthorized: Bool
+    public var proxyAlive: Bool
+
+    public init(unauthorized: Bool, proxyAlive: Bool) {
+        self.unauthorized = unauthorized
+        self.proxyAlive = proxyAlive
+    }
+}
+
+public protocol PortClassifying: AnyObject {
+    func classify(ports: [Int]) -> [Int: PortRole]
+}
+
+public enum ListenerLayout {
+    /// The controller is the port whose `/version` says Unauthorized. The main port is the one outside a consecutive run of listeners (SwiftGate's stable 7898). The run itself is one mixed listener per node.
+    public static func split(listening: [Int], probes: [Int: PortRole], preferredMixed: Int, knownController: Int) -> (controller: Int, mixed: Int, nodes: [Int]) {
+        let unique = Array(Set(listening)).sorted()
+        let controller = knownController > 0 ? knownController : (unique.filter { probes[$0]?.unauthorized == true }.min() ?? 0)
+        let rest = unique.filter { $0 != controller }
+        let high = rest.filter { $0 >= 20_000 }
+        let low = rest.filter { $0 < 20_000 }
+        if high.count >= 3, let stable = low.sorted().first {
+            let mixed = preferredMixed > 0 && low.contains(preferredMixed) ? preferredMixed : stable
+            let nodes = high.filter { probes[$0]?.proxyAlive != false }.sorted()
+            return (controller, mixed, nodes)
+        }
+        let cluster = longestRun(rest)
+        let mixed: Int
+        if preferredMixed > 0 && preferredMixed != controller && (rest.isEmpty || rest.contains(preferredMixed)) {
+            mixed = preferredMixed
+        } else {
+            mixed = rest.filter { !cluster.contains($0) }.sorted().first ?? 0
+        }
+        let nodes = cluster.filter { $0 != mixed && probes[$0]?.proxyAlive != false }.sorted()
+        return (controller, mixed, nodes)
+    }
+
+    public static func isController(status: Int, body: String) -> Bool {
+        if status == 401 || status == 403 { return true }
+        if body.localizedCaseInsensitiveContains("Unauthorized") { return true }
+        return false
+    }
+
+    private static func longestRun(_ ports: [Int]) -> [Int] {
+        let sorted = Array(Set(ports)).sorted()
+        var best: [Int] = []
+        var current: [Int] = []
+        for port in sorted {
+            if let last = current.last, port - last <= 1 {
+                current.append(port)
+            } else {
+                if current.count > best.count { best = current }
+                current = [port]
+            }
+        }
+        if current.count > best.count { best = current }
+        return best.count >= 3 ? best : []
     }
 }
 
@@ -78,11 +143,31 @@ public enum MihomoFamily {
         }
     }
 
+    /// Ports whose role is not already fixed by argv or config. A long extra run is the per-node listener fallback.
+    public static func portsToClassify(records: [ProcessRecord], tcp: [PortListener], configs: [String: String]) -> [Int] {
+        var needed: [Int] = []
+        for record in records {
+            guard identity(record) != nil else { continue }
+            let launch = parseLaunch(record.command)
+            let fields = configText(launch: launch, configs: configs).flatMap { MihomoConfigText.runtimeFields(in: $0) } ?? MihomoConfigText.Runtime()
+            let knownController = port(from: firstNonEmpty(launch.extCtl, fields.controller))
+            let preferred = fields.mixedPort > 0 ? fields.mixedPort : fields.httpPort
+            let listening = tcp.filter { $0.pid == record.pid && $0.port > 0 }.map(\.port)
+            let known = Set([knownController, preferred, fields.socksPort].filter { $0 > 0 })
+            let extras = listening.filter { !known.contains($0) }
+            if knownController == 0 || preferred == 0 || extras.count >= 3 {
+                needed.append(contentsOf: listening)
+            }
+        }
+        return Array(Set(needed)).sorted()
+    }
+
     public static func discover(
         records: [ProcessRecord],
         tcp: [PortListener],
         unix: [SocketListener],
-        configs: [String: String]
+        configs: [String: String],
+        probes: [Int: PortRole] = [:]
     ) -> [MihomoEndpoint] {
         var found: [MihomoEndpoint] = []
         var seen: Set<String> = []
@@ -95,16 +180,21 @@ public enum MihomoFamily {
             let secret = firstNonEmpty(launch.secret, fields.secret)
             let controller = firstNonEmpty(launch.extCtl, fields.controller)
             let socket = firstNonEmpty(launch.extUnix, fields.controllerUnix)
-            let controllerPort = port(from: controller)
+            let knownController = port(from: controller)
             let listenPorts = tcp.filter { $0.pid == record.pid && $0.port > 0 }.map(\.port)
+            let preferred = fields.mixedPort > 0 ? fields.mixedPort : fields.httpPort
+            let layout = ListenerLayout.split(listening: listenPorts, probes: probes, preferredMixed: preferred, knownController: knownController)
             let sockets = unix.filter { $0.pid == record.pid }.map(\.path)
-            let mixed = chooseMixed(config: fields.mixedPort, http: fields.httpPort, listening: listenPorts, controller: controllerPort)
             let socketPath = socket.isEmpty ? (sockets.first ?? "") : socket
+            let controllerPort = layout.controller
+            let mixed = layout.mixed
             var note = ""
             if mixed == 0 && socketPath.isEmpty && listenPorts.isEmpty {
                 note = "客户端未连接"
             } else if controllerPort == 0 && socketPath.isEmpty {
                 note = "没有控制器，按整个客户端检测"
+            } else if secret.isEmpty && probes[controllerPort]?.unauthorized == true {
+                note = kind.id == "swiftgate" ? "控制接口需要密钥，SwiftGate 不公开" : "控制接口需要密钥"
             }
             found.append(MihomoEndpoint(
                 clientID: kind.id,
@@ -117,7 +207,8 @@ public enum MihomoFamily {
                 controllerSocket: socketPath,
                 secret: secret,
                 tun: fields.tun,
-                note: note
+                note: note,
+                nodePorts: layout.nodes
             ))
         }
         return found
@@ -161,7 +252,7 @@ public enum MihomoFamily {
     private static func identity(_ record: ProcessRecord) -> (id: String, label: String, bundle: String)? {
         let blob = record.name + " " + record.command
         let lower = blob.lowercased()
-        if blob.contains("SwiftGate.app") || blob.contains("ShuttleClient") || record.name == "core" && blob.contains("SwiftGate.app") {
+        if blob.contains("SwiftGate.app") || blob.contains("ShuttleClient") || blob.contains("com.shuttle.client") || record.name == "core" && blob.contains("SwiftGate.app") {
             return ("swiftgate", "SwiftGate", bundleID(for: "swiftgate"))
         }
         if record.name == "jilianyunCore" || blob.contains("极连云.app") || lower.contains("jilianyuncore") {
@@ -177,19 +268,12 @@ public enum MihomoFamily {
     }
 
     private static func configText(launch: (dir: String, file: String, extCtl: String, extUnix: String, secret: String), configs: [String: String]) -> String? {
-        if !launch.file.isEmpty, let text = configs[launch.file] { return text }
+        if !launch.file.isEmpty, launch.file != "-", let text = configs[launch.file] { return text }
         if !launch.dir.isEmpty {
             if let text = configs[launch.dir + "/config.yaml"] { return text }
             if let text = configs[launch.dir + "/config.yml"] { return text }
         }
         return nil
-    }
-
-    private static func chooseMixed(config: Int, http: Int, listening: [Int], controller: Int) -> Int {
-        if config > 0 && (listening.isEmpty || listening.contains(config)) { return config }
-        if http > 0 && (listening.isEmpty || listening.contains(http)) { return http }
-        let candidates = listening.filter { $0 != controller }
-        return candidates.sorted().first ?? 0
     }
 
     private static func port(from controller: String) -> Int {

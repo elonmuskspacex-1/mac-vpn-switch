@@ -55,6 +55,7 @@ public struct PickerRow: Equatable {
     public var delayText: String
     public var tone: DelayTone
     public var tooltip: String
+    public var port: Int
 
     public init(
         kind: Kind,
@@ -68,7 +69,8 @@ public struct PickerRow: Equatable {
         paused: Bool,
         delayText: String,
         tone: DelayTone,
-        tooltip: String
+        tooltip: String,
+        port: Int = 0
     ) {
         self.kind = kind
         self.clientID = clientID
@@ -82,6 +84,7 @@ public struct PickerRow: Equatable {
         self.delayText = delayText
         self.tone = tone
         self.tooltip = tooltip
+        self.port = port
     }
 }
 
@@ -89,11 +92,13 @@ public struct DelayJob: Equatable {
     public var clientID: String
     public var node: String
     public var usesController: Bool
+    public var port: Int
 
-    public init(clientID: String, node: String, usesController: Bool) {
+    public init(clientID: String, node: String, usesController: Bool, port: Int = 0) {
         self.clientID = clientID
         self.node = node
         self.usesController = usesController
+        self.port = port
     }
 }
 
@@ -128,7 +133,7 @@ public enum DelayPlan {
             case .client:
                 return DelayJob(clientID: row.clientID, node: "", usesController: false)
             case .node:
-                return DelayJob(clientID: row.clientID, node: row.node, usesController: true)
+                return DelayJob(clientID: row.clientID, node: row.node, usesController: row.port == 0, port: row.port)
             }
         }
     }
@@ -172,7 +177,8 @@ public enum NodePicker {
                 continue
             }
             for node in nodes {
-                let reason = nodeReason(node, offline: offline)
+                let blocked = node.port > 0 && offline == "需要密钥" ? nil : offline
+                let reason = nodeReason(node, offline: blocked)
                 let delay = display(clientID: line.id, node: node.name, delays: delays, line: nil)
                 listed.append(PickerRow(
                     kind: .node,
@@ -186,7 +192,8 @@ public enum NodePicker {
                     paused: false,
                     delayText: delay.text,
                     tone: delay.tone,
-                    tooltip: tip
+                    tooltip: tip,
+                    port: node.port
                 ))
             }
         }

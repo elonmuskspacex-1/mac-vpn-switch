@@ -194,6 +194,22 @@ final class SelectionListTests: XCTestCase {
         XCTAssertEqual(rows.first { $0.title == "香港 01" }?.delayText, "—")
     }
 
+    func testListenerNodesStayClickableWhenTheControllerHidesItsSecret() {
+        let rows = NodePicker.rows(
+            lines: [line("swiftgate", "SwiftGate", active: true, scriptError: "控制接口需要密钥，SwiftGate 不公开")],
+            nodesByClient: ["swiftgate": [ClashNode(name: "节点 55442", group: "listener", port: 55442)]],
+            delays: []
+        )
+        let node = rows.first { $0.title == "节点 55442" }
+        XCTAssertEqual(node?.port, 55442)
+        XCTAssertTrue(node?.switchable == true)
+        XCTAssertEqual(node?.reason, "")
+        XCTAssertTrue(rows[0].tooltip.contains("不公开"))
+        let jobs = DelayPlan.jobs(rows: rows)
+        XCTAssertEqual(jobs.map(\.port), [55442])
+        XCTAssertFalse(jobs[0].usesController)
+    }
+
     func testMeasurePickerDelayStoresProxyLatency() {
         let (engine, _, prober, _, _) = makeEngine()
         prober.samples["shadowrocket"] = sample("shadowrocket", ms: 42)
