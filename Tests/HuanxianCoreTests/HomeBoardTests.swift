@@ -92,10 +92,31 @@ final class HomeBoardTests: XCTestCase {
         XCTAssertEqual(
             HomeColumn.windowWidth,
             HomeColumn.inset * 2
+                + HomeColumn.listPad * 2
+                + HomeColumn.rowPad * 2
                 + HomeColumn.name + HomeColumn.metric + HomeColumn.mark
                 + HomeColumn.button * titles.count
                 + HomeColumn.gap * (titles.count + 2)
         )
+        XCTAssertGreaterThanOrEqual(HomeColumn.windowWidth, 922)
+        XCTAssertEqual(HomeWindow.minContentHeight, 420)
+        XCTAssertEqual(HomeWindow.contentHeight, 520)
+    }
+
+    func testTinySavedWindowIsReplacedAndCentered() {
+        let screen = HomeFrame(x: 0, y: 0, width: 1512, height: 900)
+        let placed = HomeWindow.place(current: HomeFrame(x: 16, y: 318, width: 107, height: 100), visible: screen)
+        XCTAssertEqual(placed.width, HomeWindow.contentWidth)
+        XCTAssertEqual(placed.height, HomeWindow.contentHeight)
+        XCTAssertGreaterThanOrEqual(placed.width, 922)
+        XCTAssertGreaterThanOrEqual(placed.height, HomeWindow.minContentHeight)
+        XCTAssertEqual(placed.x, (screen.width - placed.width) / 2)
+        XCTAssertEqual(placed.y, (screen.height - placed.height) / 2)
+        let kept = HomeWindow.place(
+            current: HomeFrame(x: 40, y: 80, width: HomeWindow.contentWidth, height: 640),
+            visible: screen
+        )
+        XCTAssertEqual(kept, HomeFrame(x: 40, y: 80, width: HomeWindow.contentWidth, height: 640))
     }
 
     func testFirstLineSitsAtTheTopOfTheList() {

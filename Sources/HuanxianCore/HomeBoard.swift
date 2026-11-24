@@ -17,7 +17,12 @@ public enum HomeColumn {
     public static let button = 84
     public static let gap = 6
     public static let inset = 16
+    public static let listPad = 4
+    public static let rowPad = 8
+    /// Content width that fits the row after the card inset and the list padding.
     public static let windowWidth = inset * 2
+        + listPad * 2
+        + rowPad * 2
         + name + metric + mark
         + button * HomeButtonKind.allCases.count
         + gap * (HomeButtonKind.allCases.count + 2)
@@ -37,6 +42,54 @@ public struct HomeButton: Equatable {
     public var visible: Bool
     public var enabled: Bool
     public var identifier: String
+}
+
+public struct HomeFrame: Equatable {
+    public var x: Int
+    public var y: Int
+    public var width: Int
+    public var height: Int
+
+    public init(x: Int, y: Int, width: Int, height: Int) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+}
+
+public enum HomeWindow {
+    public static let contentWidth = HomeColumn.windowWidth
+    public static let contentHeight = 520
+    public static let minContentHeight = 420
+    public static let maxContentHeight = 900
+
+    /// A frame smaller than the minimum is replaced with the designed size and centered in the visible screen. Coordinates are bottom-left.
+    public static func place(current: HomeFrame, visible: HomeFrame) -> HomeFrame {
+        let abnormal = current.width < contentWidth || current.height < minContentHeight
+        var width = contentWidth
+        var height = abnormal ? contentHeight : min(max(current.height, minContentHeight), maxContentHeight)
+        if visible.width > 0 { width = min(width, visible.width) }
+        if visible.height > 0 { height = min(height, max(visible.height, 1)) }
+        if abnormal {
+            return HomeFrame(
+                x: visible.x + max(0, (visible.width - width) / 2),
+                y: visible.y + max(0, (visible.height - height) / 2),
+                width: width,
+                height: height
+            )
+        }
+        var frame = HomeFrame(x: current.x, y: current.y, width: width, height: height)
+        if frame.x < visible.x { frame.x = visible.x }
+        if frame.y < visible.y { frame.y = visible.y }
+        if frame.x + frame.width > visible.x + visible.width {
+            frame.x = visible.x + max(0, visible.width - frame.width)
+        }
+        if frame.y + frame.height > visible.y + visible.height {
+            frame.y = visible.y + max(0, visible.height - frame.height)
+        }
+        return frame
+    }
 }
 
 public enum HomeTone: String, Equatable {

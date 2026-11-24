@@ -99,8 +99,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         )
         window.title = "换线"
         window.isReleasedWhenClosed = false
-        window.contentMinSize = NSSize(width: width, height: 420)
-        window.contentMaxSize = NSSize(width: width, height: 900)
+        window.isRestorable = false
         detailWindow = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 560, height: 420),
             styleMask: [.titled, .closable, .miniaturizable],
@@ -151,11 +150,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         buildHome()
         buildDetail()
         buildSettings()
+        applyMainWindowLimits()
     }
 
     func show() {
         NSApp.setActivationPolicy(.regular)
-        window.center()
+        enforceMainWindowFrame()
         window.makeKeyAndOrderFront(nil)
         if #available(macOS 14, *) {
             NSApp.activate()
@@ -212,9 +212,45 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         if !editorDirty { loadDrafts(snap) }
     }
 
+    private func applyMainWindowLimits() {
+        let width = CGFloat(HomeWindow.contentWidth)
+        window.contentMinSize = NSSize(width: width, height: CGFloat(HomeWindow.minContentHeight))
+        window.contentMaxSize = NSSize(width: width, height: CGFloat(HomeWindow.maxContentHeight))
+        let minFrame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: width, height: CGFloat(HomeWindow.minContentHeight)))
+        let maxFrame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: width, height: CGFloat(HomeWindow.maxContentHeight)))
+        window.minSize = minFrame.size
+        window.maxSize = maxFrame.size
+        window.setContentSize(NSSize(width: width, height: CGFloat(HomeWindow.contentHeight)))
+    }
+
+    private func enforceMainWindowFrame() {
+        let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let content = window.contentRect(forFrameRect: window.frame)
+        let placed = HomeWindow.place(
+            current: HomeFrame(
+                x: Int(content.origin.x.rounded()),
+                y: Int(content.origin.y.rounded()),
+                width: Int(content.width.rounded()),
+                height: Int(content.height.rounded())
+            ),
+            visible: HomeFrame(
+                x: Int(visible.origin.x.rounded()),
+                y: Int(visible.origin.y.rounded()),
+                width: Int(visible.width.rounded()),
+                height: Int(visible.height.rounded())
+            )
+        )
+        let rect = NSRect(x: CGFloat(placed.x), y: CGFloat(placed.y), width: CGFloat(placed.width), height: CGFloat(placed.height))
+        window.setFrame(window.frameRect(forContentRect: rect), display: false)
+    }
+
     private func buildHome() {
-        let content = NSView()
+        let width = CGFloat(HomeWindow.contentWidth)
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: width, height: CGFloat(HomeWindow.contentHeight)))
+        content.translatesAutoresizingMaskIntoConstraints = false
         window.contentView = content
+        content.widthAnchor.constraint(equalToConstant: width).isActive = true
+        content.heightAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(HomeWindow.minContentHeight)).isActive = true
         let card = NSBox()
         card.boxType = .custom
         card.cornerRadius = 8
@@ -311,15 +347,15 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             actions.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             actions.topAnchor.constraint(equalTo: card.bottomAnchor, constant: 12),
             header.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            header.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor),
             header.topAnchor.constraint(equalTo: actions.bottomAnchor, constant: 12),
             listBox.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             listBox.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             listBox.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
-            scroller.leadingAnchor.constraint(equalTo: listBox.leadingAnchor, constant: 4),
-            scroller.trailingAnchor.constraint(equalTo: listBox.trailingAnchor, constant: -4),
-            scroller.topAnchor.constraint(equalTo: listBox.topAnchor, constant: 4),
-            scroller.bottomAnchor.constraint(equalTo: listBox.bottomAnchor, constant: -4),
+            scroller.leadingAnchor.constraint(equalTo: listBox.leadingAnchor, constant: CGFloat(HomeColumn.listPad)),
+            scroller.trailingAnchor.constraint(equalTo: listBox.trailingAnchor, constant: -CGFloat(HomeColumn.listPad)),
+            scroller.topAnchor.constraint(equalTo: listBox.topAnchor, constant: CGFloat(HomeColumn.listPad)),
+            scroller.bottomAnchor.constraint(equalTo: listBox.bottomAnchor, constant: -CGFloat(HomeColumn.listPad)),
             footer.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             footer.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             footer.topAnchor.constraint(equalTo: listBox.bottomAnchor, constant: 12),
@@ -327,11 +363,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             document.leadingAnchor.constraint(equalTo: scroller.contentView.leadingAnchor),
             document.trailingAnchor.constraint(equalTo: scroller.contentView.trailingAnchor),
             document.topAnchor.constraint(equalTo: scroller.contentView.topAnchor),
-            lineStack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 8),
-            lineStack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -8),
+            lineStack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: CGFloat(HomeColumn.rowPad)),
+            lineStack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -CGFloat(HomeColumn.rowPad)),
             lineStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 6),
             lineStack.bottomAnchor.constraint(lessThanOrEqualTo: document.bottomAnchor, constant: -6),
-            lineStack.widthAnchor.constraint(equalTo: scroller.widthAnchor, constant: -16),
+            lineStack.widthAnchor.constraint(equalTo: scroller.widthAnchor, constant: -CGFloat(HomeColumn.rowPad * 2)),
             toggles.widthAnchor.constraint(greaterThanOrEqualToConstant: 420),
         ])
         let documentFitsContent = document.bottomAnchor.constraint(equalTo: lineStack.bottomAnchor, constant: 6)
