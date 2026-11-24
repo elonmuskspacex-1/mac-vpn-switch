@@ -261,14 +261,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         listBox.cornerRadius = 8
         listBox.borderWidth = 1
         listBox.borderColor = .separatorColor
-        listBox.fillColor = .quaternarySystemFill
+        listBox.fillColor = listSurfaceColor()
         listBox.contentViewMargins = NSSize(width: 0, height: 0)
         listBox.translatesAutoresizingMaskIntoConstraints = false
         let scroller = NSScrollView()
         scroller.translatesAutoresizingMaskIntoConstraints = false
         scroller.hasVerticalScroller = true
         scroller.drawsBackground = true
-        scroller.backgroundColor = .quaternarySystemFill
+        scroller.backgroundColor = listSurfaceColor()
         scroller.borderType = .noBorder
         let document = TopDocumentView()
         document.translatesAutoresizingMaskIntoConstraints = false
@@ -468,7 +468,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func lineRow(_ line: HomeLineRow) -> NSStackView {
+    private func lineRow(_ line: HomeLineRow) -> NSView {
         let name = fixedField(line.name, width: line.nameWidth, bold: true)
         let metric = fixedField(line.metric, width: line.metricWidth, bold: false)
         metric.textColor = toneColor(line.tone)
@@ -600,6 +600,17 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         button.state = next
         button.target = target
         button.action = action
+    }
+
+    /// `quaternarySystemFill` is macOS 14. On 13 this stays a dynamic light/dark wash.
+    private func listSurfaceColor() -> NSColor {
+        if #available(macOS 14, *) {
+            return .quaternarySystemFill
+        }
+        return NSColor(name: nil) { appearance in
+            let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return dark ? NSColor.white.withAlphaComponent(0.08) : NSColor.black.withAlphaComponent(0.05)
+        }
     }
 
     private func toneColor(_ tone: HomeTone) -> NSColor {
