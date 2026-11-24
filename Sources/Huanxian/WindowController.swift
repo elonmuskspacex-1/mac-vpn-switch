@@ -154,9 +154,25 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     func show() {
+        // Menu-bar apps stay .accessory. Stage Manager then keeps the window as a sidebar thumbnail
+        // unless the app becomes regular and active before the window is ordered front.
         NSApp.setActivationPolicy(.regular)
-        enforceMainWindowFrame()
+        NSApp.unhide(nil)
+        window.hidesOnDeactivate = false
+        window.collectionBehavior.formUnion([.moveToActiveSpace])
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        activateForForeground()
         window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.activateForForeground()
+            self.window.makeKeyAndOrderFront(nil)
+            self.enforceMainWindowFrame()
+        }
+    }
+
+    private func activateForForeground() {
         if #available(macOS 14, *) {
             NSApp.activate()
         } else {
@@ -226,7 +242,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private func enforceMainWindowFrame() {
         let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let content = window.contentRect(forFrameRect: window.frame)
-        let placed = HomeWindow.place(
+        guard let placed = HomeWindow.place(
             current: HomeFrame(
                 x: Int(content.origin.x.rounded()),
                 y: Int(content.origin.y.rounded()),
@@ -238,8 +254,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                 y: Int(visible.origin.y.rounded()),
                 width: Int(visible.width.rounded()),
                 height: Int(visible.height.rounded())
-            )
-        )
+            ),
+            appIsActive: NSApp.isActive
+        ) else { return }
         let rect = NSRect(x: CGFloat(placed.x), y: CGFloat(placed.y), width: CGFloat(placed.width), height: CGFloat(placed.height))
         window.setFrame(window.frameRect(forContentRect: rect), display: false)
     }
@@ -771,13 +788,19 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         guard let snap = lastSnapshot else { return }
         fillDetail(HomeBoard.detail(snapshot: snap, report: lastReport))
         detailWindow.center()
-        detailWindow.makeKeyAndOrderFront(nil)
+        orderFront(detailWindow)
     }
 
     @objc private func openSettings() {
         if let snap = lastSnapshot, !editorDirty { loadDrafts(snap) }
         settingsWindow.center()
-        settingsWindow.makeKeyAndOrderFront(nil)
+        orderFront(settingsWindow)
+    }
+
+    private func orderFront(_ target: NSWindow) {
+        NSApp.setActivationPolicy(.regular)
+        activateForForeground()
+        target.makeKeyAndOrderFront(nil)
     }
 
     @objc private func unpauseLine(_ sender: NSButton) {

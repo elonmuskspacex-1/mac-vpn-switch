@@ -105,7 +105,9 @@ final class HomeBoardTests: XCTestCase {
 
     func testTinySavedWindowIsReplacedAndCentered() {
         let screen = HomeFrame(x: 0, y: 0, width: 1512, height: 900)
-        let placed = HomeWindow.place(current: HomeFrame(x: 16, y: 318, width: 107, height: 100), visible: screen)
+        let placed = HomeWindow.place(current: HomeFrame(x: 16, y: 318, width: 107, height: 100), visible: screen, appIsActive: true)!
+        let thumbnail = HomeWindow.place(current: HomeFrame(x: 16, y: 318, width: 107, height: 100), visible: screen, appIsActive: false)
+        XCTAssertNil(thumbnail)
         XCTAssertEqual(placed.width, HomeWindow.contentWidth)
         XCTAssertEqual(placed.height, HomeWindow.contentHeight)
         XCTAssertGreaterThanOrEqual(placed.width, 922)
@@ -114,9 +116,10 @@ final class HomeBoardTests: XCTestCase {
         XCTAssertEqual(placed.y, (screen.height - placed.height) / 2)
         let kept = HomeWindow.place(
             current: HomeFrame(x: 40, y: 80, width: HomeWindow.contentWidth, height: 640),
-            visible: screen
+            visible: screen,
+            appIsActive: true
         )
-        XCTAssertEqual(kept, HomeFrame(x: 40, y: 80, width: HomeWindow.contentWidth, height: 640))
+        XCTAssertEqual(kept, HomeFrame(x: 40, y: 80, width: HomeWindow.contentWidth, height: 640) as HomeFrame?)
     }
 
     func testFirstLineSitsAtTheTopOfTheList() {

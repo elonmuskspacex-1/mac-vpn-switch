@@ -548,8 +548,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func showWindow() {
-        render()
-        windowController.show()
+        // The status-item menu is still tracking. Ordering the window inside that loop
+        // leaves a menu-bar app in the background, and Stage Manager shows only a thumbnail.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.render()
+            self.windowController.show()
+        }
     }
 
     @objc private func menuSwitch(_ sender: NSMenuItem) {

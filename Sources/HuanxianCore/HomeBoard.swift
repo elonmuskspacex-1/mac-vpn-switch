@@ -64,9 +64,12 @@ public enum HomeWindow {
     public static let minContentHeight = 420
     public static let maxContentHeight = 900
 
-    /// A frame smaller than the minimum is replaced with the designed size and centered in the visible screen. Coordinates are bottom-left.
-    public static func place(current: HomeFrame, visible: HomeFrame) -> HomeFrame {
+    /// A frame smaller than the minimum is replaced only when the app is frontmost.
+    /// Stage Manager reports a thumbnail size while the menu-bar app is still in the background; that reading must not be written back.
+    /// Returns nil when the frame should be left alone. Coordinates are bottom-left.
+    public static func place(current: HomeFrame, visible: HomeFrame, appIsActive: Bool) -> HomeFrame? {
         let abnormal = current.width < contentWidth || current.height < minContentHeight
+        if abnormal && !appIsActive { return nil }
         var width = contentWidth
         var height = abnormal ? contentHeight : min(max(current.height, minContentHeight), maxContentHeight)
         if visible.width > 0 { width = min(width, visible.width) }
