@@ -24,6 +24,7 @@ enum Main {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
+    private var notificationGranted: Bool?
     private let menu = NSMenu()
     private let engine: Engine
     private let windowController: MainWindowController
@@ -66,7 +67,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        MacNotifications.prepare()
+        MacNotifications.prepare { [weak self] granted in
+            DispatchQueue.main.async {
+                self?.notificationGranted = granted
+                self?.engine.setNotificationGrant(granted)
+            }
+        }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.title = "换线·…"
         menu.delegate = self
@@ -320,7 +326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             let (snap, events) = self.engine.tick()
             DispatchQueue.main.async {
-                MacNotifications.deliver(events)
+                self.notify(events)
                 self.applyTitle(snap)
                 self.render(snap)
             }
@@ -333,7 +339,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             let (snap, events) = self.engine.refresh()
             DispatchQueue.main.async {
-                MacNotifications.deliver(events)
+                self.notify(events)
                 self.applyTitle(snap)
                 self.render(snap)
             }
@@ -370,7 +376,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let attempt = self.engine.switchLine(id, source: source, reason: nil)
             DispatchQueue.main.async {
                 if source == .hotkey || source == .cli || source == .api || source == .auto, attempt.ok {
-                    MacNotifications.deliver([
+                    self.notify([
                         AppEvent(title: "换线", body: attempt.message, key: "switched"),
                     ])
                 }
@@ -387,7 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let attempt = self.engine.cycle(source: .hotkey)
             DispatchQueue.main.async {
                 if attempt.ok {
-                    MacNotifications.deliver([AppEvent(title: "换线", body: attempt.message, key: "switched")])
+                    self.notify([AppEvent(title: "换线", body: attempt.message, key: "switched")])
                 }
                 self.applyTitle(attempt.status)
                 self.render(attempt.status)
@@ -399,7 +405,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let snap = snap ?? engine.snapshot()
         applyTitle(snap)
         let shown = report ?? engine.ruleReport()
-        windowController.render(snap, report: shown, logs: engine.logsText(), tokenPath: engine.paths.token.path)
+        windowController.render(snap, report: shown, logs: engine.logsText(), tokenPath: engine.paths.token.path, monitorSummary: engine.monitorStatus().summary)
+    }
+
+    private func notify(_ events: [AppEvent]) {
+        MacNotifications.deliver(events, authorized: notificationGranted)
     }
 
     private func applyTitle(_ snap: AppSnapshot) {

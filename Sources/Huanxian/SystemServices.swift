@@ -9,12 +9,14 @@ import ServiceManagement
 #endif
 
 enum MacNotifications {
-    static func prepare() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    static func prepare(_ update: @escaping (Bool) -> Void) {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
+            update(granted && error == nil)
+        }
     }
 
-    static func deliver(_ events: [AppEvent]) {
-        guard !events.isEmpty else { return }
+    static func deliver(_ events: [AppEvent], authorized: Bool?) {
+        guard authorized == true, !events.isEmpty else { return }
         let center = UNUserNotificationCenter.current()
         for event in events {
             let content = UNMutableNotificationContent()

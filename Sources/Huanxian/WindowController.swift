@@ -39,6 +39,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private let healthValue = NSTextField(labelWithString: "断")
     private let proxyValue = NSTextField(labelWithString: "未知")
     private let adviceValue = NSTextField(labelWithString: "")
+    private let monitorValue = NSTextField(labelWithString: "")
     private let lineStack = NSStackView()
     private let autoBox = NSButton(checkboxWithTitle: "自动换线", target: nil, action: nil)
     private let autoTunBox = NSButton(checkboxWithTitle: "自动 TUN", target: nil, action: nil)
@@ -144,6 +145,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         linePicker.action = #selector(pickLine(_:))
         editEnabled.target = self
         editEnabled.action = #selector(markDirty(_:))
+        for box in [autoBox, autoTunBox, autoManageBox, launchBox, hotkeyBox, apiBox, externalBox] {
+            box.sendAction(on: [.leftMouseUp])
+        }
         buildHome()
         buildDetail()
         buildSettings()
@@ -168,7 +172,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         return false
     }
 
-    func render(_ snap: AppSnapshot, report: AnalysisReport, logs: String, tokenPath: String) {
+    func render(_ snap: AppSnapshot, report: AnalysisReport, logs: String, tokenPath: String, monitorSummary: String) {
         updating = true
         defer { updating = false }
         lastSnapshot = snap
@@ -177,15 +181,18 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         let page = HomeBoard.page(snapshot: snap, report: report)
         lineValue.stringValue = page.status.line
         healthValue.stringValue = page.status.connectivity
+        healthValue.textColor = toneColor(page.status.connectivityTone)
         proxyValue.stringValue = page.status.proxy
         adviceValue.stringValue = page.status.recommendation
-        autoBox.state = snap.autoSwitch ? .on : .off
-        autoTunBox.state = snap.autoTun ? .on : .off
-        autoManageBox.state = snap.autoManage ? .on : .off
-        launchBox.state = snap.launchAtLogin ? .on : .off
-        hotkeyBox.state = snap.hotkeyEnabled ? .on : .off
-        apiBox.state = snap.apiEnabled ? .on : .off
-        externalBox.state = snap.externalAIEnabled ? .on : .off
+        monitorValue.stringValue = monitorSummary
+        monitorValue.maximumNumberOfLines = 2
+        showToggle(autoBox, on: snap.autoSwitch)
+        showToggle(autoTunBox, on: snap.autoTun)
+        showToggle(autoManageBox, on: snap.autoManage)
+        showToggle(launchBox, on: snap.launchAtLogin)
+        showToggle(hotkeyBox, on: snap.hotkeyEnabled)
+        showToggle(apiBox, on: snap.apiEnabled)
+        showToggle(externalBox, on: snap.externalAIEnabled)
         apiLabel.stringValue = "\(snap.apiMessage)\n只监听 127.0.0.1。令牌文件：\(tokenPath)"
         launchLabel.stringValue = launchMessage
         hotkeyLabel.stringValue = hotkeyMessage
@@ -231,6 +238,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         cardStack.addArrangedSubview(statusRow("是否连通", healthValue))
         cardStack.addArrangedSubview(statusRow("系统代理", proxyValue))
         cardStack.addArrangedSubview(statusRow("推荐", adviceValue))
+        monitorValue.lineBreakMode = .byWordWrapping
+        monitorValue.maximumNumberOfLines = 2
+        cardStack.addArrangedSubview(statusRow("监控", monitorValue))
         let actions = NSStackView()
         actions.orientation = .horizontal
         actions.spacing = CGFloat(HomeColumn.gap)
@@ -239,22 +249,38 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         for title in HomeColumn.homeActions {
             let button = NSButton(title: title, target: self, action: #selector(homeAction(_:)))
             button.bezelStyle = .rounded
+            if HomeColumn.accentActions.contains(title) {
+                button.bezelColor = .controlAccentColor
+                button.contentTintColor = .controlAccentColor
+            }
             actions.addArrangedSubview(button)
         }
         let header = columnRow(titles: true, buttons: [])
+        let listBox = NSBox()
+        listBox.boxType = .custom
+        listBox.cornerRadius = 8
+        listBox.borderWidth = 1
+        listBox.borderColor = .separatorColor
+        listBox.fillColor = .quaternarySystemFill
+        listBox.contentViewMargins = NSSize(width: 0, height: 0)
+        listBox.translatesAutoresizingMaskIntoConstraints = false
         let scroller = NSScrollView()
         scroller.translatesAutoresizingMaskIntoConstraints = false
         scroller.hasVerticalScroller = true
-        scroller.drawsBackground = false
+        scroller.drawsBackground = true
+        scroller.backgroundColor = .quaternarySystemFill
         scroller.borderType = .noBorder
-        let document = NSView()
+        let document = TopDocumentView()
         document.translatesAutoresizingMaskIntoConstraints = false
         lineStack.orientation = .vertical
         lineStack.alignment = .leading
+        lineStack.distribution = .fill
         lineStack.spacing = CGFloat(HomeColumn.gap)
         lineStack.translatesAutoresizingMaskIntoConstraints = false
+        lineStack.setContentHuggingPriority(.required, for: .vertical)
         document.addSubview(lineStack)
         scroller.documentView = document
+        listBox.contentView?.addSubview(scroller)
         let toggles = NSStackView(views: [autoBox, autoTunBox, autoManageBox])
         toggles.orientation = .horizontal
         toggles.spacing = 18
@@ -269,7 +295,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         footer.spacing = 12
         footer.alignment = .centerY
         footer.translatesAutoresizingMaskIntoConstraints = false
-        for view in [card, actions, header, scroller, footer] {
+        for view in [card, actions, header, listBox, footer] {
             content.addSubview(view)
         }
         let inset = CGFloat(HomeColumn.inset)
@@ -287,23 +313,33 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             header.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             header.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             header.topAnchor.constraint(equalTo: actions.bottomAnchor, constant: 12),
-            scroller.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            scroller.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            scroller.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
+            listBox.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            listBox.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            listBox.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
+            scroller.leadingAnchor.constraint(equalTo: listBox.leadingAnchor, constant: 4),
+            scroller.trailingAnchor.constraint(equalTo: listBox.trailingAnchor, constant: -4),
+            scroller.topAnchor.constraint(equalTo: listBox.topAnchor, constant: 4),
+            scroller.bottomAnchor.constraint(equalTo: listBox.bottomAnchor, constant: -4),
             footer.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             footer.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            footer.topAnchor.constraint(equalTo: scroller.bottomAnchor, constant: 12),
+            footer.topAnchor.constraint(equalTo: listBox.bottomAnchor, constant: 12),
             footer.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -inset),
             document.leadingAnchor.constraint(equalTo: scroller.contentView.leadingAnchor),
             document.trailingAnchor.constraint(equalTo: scroller.contentView.trailingAnchor),
             document.topAnchor.constraint(equalTo: scroller.contentView.topAnchor),
-            lineStack.leadingAnchor.constraint(equalTo: document.leadingAnchor),
-            lineStack.trailingAnchor.constraint(equalTo: document.trailingAnchor),
-            lineStack.topAnchor.constraint(equalTo: document.topAnchor),
-            lineStack.bottomAnchor.constraint(equalTo: document.bottomAnchor),
-            lineStack.widthAnchor.constraint(equalTo: scroller.widthAnchor),
+            lineStack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 8),
+            lineStack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -8),
+            lineStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 6),
+            lineStack.bottomAnchor.constraint(lessThanOrEqualTo: document.bottomAnchor, constant: -6),
+            lineStack.widthAnchor.constraint(equalTo: scroller.widthAnchor, constant: -16),
             toggles.widthAnchor.constraint(greaterThanOrEqualToConstant: 420),
         ])
+        let documentFitsContent = document.bottomAnchor.constraint(equalTo: lineStack.bottomAnchor, constant: 6)
+        documentFitsContent.priority = .defaultHigh
+        documentFitsContent.isActive = true
+        let documentFillsViewport = document.heightAnchor.constraint(greaterThanOrEqualTo: scroller.contentView.heightAnchor)
+        documentFillsViewport.priority = .defaultLow
+        documentFillsViewport.isActive = true
     }
 
     private func buildDetail() {
@@ -350,7 +386,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             scroller.topAnchor.constraint(equalTo: content.topAnchor),
             scroller.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
-        let document = NSView()
+        let document = TopDocumentView()
         document.translatesAutoresizingMaskIntoConstraints = false
         scroller.documentView = document
         let stack = NSStackView()
@@ -419,6 +455,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             lineStack.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
+        let frame = HomeBoard.listFrame(rowCount: page.rows.count)
+        if page.rows.isEmpty {
+            let empty = NSTextField(labelWithString: frame.emptyText)
+            empty.textColor = .secondaryLabelColor
+            empty.font = .systemFont(ofSize: 13)
+            lineStack.addArrangedSubview(empty)
+            return
+        }
         for line in page.rows {
             lineStack.addArrangedSubview(lineRow(line))
         }
@@ -427,7 +471,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private func lineRow(_ line: HomeLineRow) -> NSStackView {
         let name = fixedField(line.name, width: line.nameWidth, bold: true)
         let metric = fixedField(line.metric, width: line.metricWidth, bold: false)
+        metric.textColor = toneColor(line.tone)
         let mark = fixedField(line.mark, width: line.markWidth, bold: false)
+        if line.highlighted { mark.textColor = .controlAccentColor }
         var controls: [NSView] = [name, metric, mark]
         for item in line.buttons {
             let button = NSButton(title: item.title, target: self, action: action(for: item.title))
@@ -447,7 +493,25 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         stack.spacing = CGFloat(HomeColumn.gap)
         stack.detachesHiddenViews = false
         stack.toolTip = line.tooltip.isEmpty ? nil : line.tooltip
-        return stack
+        guard line.highlighted else { return stack }
+        let highlight = NSBox()
+        highlight.boxType = .custom
+        highlight.cornerRadius = 6
+        highlight.borderWidth = 0
+        highlight.fillColor = NSColor.controlAccentColor.withAlphaComponent(0.16)
+        highlight.contentViewMargins = NSSize(width: 4, height: 2)
+        highlight.translatesAutoresizingMaskIntoConstraints = false
+        if let body = highlight.contentView {
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            body.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+                stack.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+                stack.topAnchor.constraint(equalTo: body.topAnchor),
+                stack.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+            ])
+        }
+        return highlight
     }
 
     private func columnRow(titles: Bool, buttons: [HomeButton]) -> NSStackView {
@@ -508,7 +572,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         label.widthAnchor.constraint(equalToConstant: 72).isActive = true
         value.font = .systemFont(ofSize: 13)
         value.lineBreakMode = .byTruncatingTail
-        if value !== adviceValue { value.maximumNumberOfLines = 1 }
+        if value !== adviceValue && value !== monitorValue { value.maximumNumberOfLines = 1 }
         let stack = NSStackView(views: [label, value])
         stack.orientation = .horizontal
         stack.alignment = .firstBaseline
@@ -524,6 +588,28 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         field.translatesAutoresizingMaskIntoConstraints = false
         field.widthAnchor.constraint(equalToConstant: CGFloat(width)).isActive = true
         return field
+    }
+
+    private func showToggle(_ button: NSButton, on: Bool) {
+        let next: NSControl.StateValue = on ? .on : .off
+        guard button.state != next else { return }
+        let target = button.target
+        let action = button.action
+        button.target = nil
+        button.action = nil
+        button.state = next
+        button.target = target
+        button.action = action
+    }
+
+    private func toneColor(_ tone: HomeTone) -> NSColor {
+        switch tone {
+        case .green: return .systemGreen
+        case .yellow: return .systemOrange
+        case .red: return .systemRed
+        case .paused: return .systemOrange
+        case .muted: return .secondaryLabelColor
+        }
     }
 
     private func action(for title: String) -> Selector {
@@ -744,18 +830,21 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     @objc private func autoChanged(_ sender: NSButton) {
-        guard !updating else { return }
-        onAuto(sender.state == .on)
+        let next = sender.state == .on
+        guard ToggleGuard.shouldWrite(saved: lastSnapshot?.autoSwitch ?? false, next: next, userInitiated: !updating) else { return }
+        onAuto(next)
     }
 
     @objc private func autoTunChanged(_ sender: NSButton) {
-        guard !updating else { return }
-        onAutoTun(sender.state == .on)
+        let next = sender.state == .on
+        guard ToggleGuard.shouldWrite(saved: lastSnapshot?.autoTun ?? false, next: next, userInitiated: !updating) else { return }
+        onAutoTun(next)
     }
 
     @objc private func autoManageChanged(_ sender: NSButton) {
-        guard !updating else { return }
-        onAutoManage(sender.state == .on)
+        let next = sender.state == .on
+        guard ToggleGuard.shouldWrite(saved: lastSnapshot?.autoManage ?? false, next: next, userInitiated: !updating) else { return }
+        onAutoManage(next)
     }
 
     @objc private func lifePressed(_ sender: NSButton) {
@@ -776,24 +865,32 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     @objc private func launchChanged(_ sender: NSButton) {
-        guard !updating else { return }
-        onLaunch(sender.state == .on)
+        let next = sender.state == .on
+        guard ToggleGuard.shouldWrite(saved: lastSnapshot?.launchAtLogin ?? false, next: next, userInitiated: !updating) else { return }
+        onLaunch(next)
     }
 
     @objc private func hotkeyChanged(_ sender: NSButton) {
-        guard !updating else { return }
-        onHotkey(sender.state == .on)
+        let next = sender.state == .on
+        guard ToggleGuard.shouldWrite(saved: lastSnapshot?.hotkeyEnabled ?? false, next: next, userInitiated: !updating) else { return }
+        onHotkey(next)
     }
 
     @objc private func apiChanged(_ sender: NSButton) {
-        guard !updating else { return }
-        onAPI(sender.state == .on)
+        let next = sender.state == .on
+        guard ToggleGuard.shouldWrite(saved: lastSnapshot?.apiEnabled ?? false, next: next, userInitiated: !updating) else { return }
+        onAPI(next)
     }
 
     @objc private func externalChanged(_ sender: NSButton) {
-        guard !updating else { return }
-        onExternal(sender.state == .on, endpointField.stringValue, modelField.stringValue)
+        let next = sender.state == .on
+        guard ToggleGuard.shouldWrite(saved: lastSnapshot?.externalAIEnabled ?? false, next: next, userInitiated: !updating) else { return }
+        onExternal(next, endpointField.stringValue, modelField.stringValue)
     }
+}
+
+final class TopDocumentView: NSView {
+    override var isFlipped: Bool { true }
 }
 
 #endif

@@ -18,6 +18,7 @@ public enum CLICommand: Equatable {
     case tunStatus(String?)
     case tunSet(String, Bool)
     case tunAuto(Bool)
+    case monitor
     case help
 }
 
@@ -82,6 +83,9 @@ public enum CLIParser {
         case "metrics":
             guard args.count == 1 else { return .failure(CLIParseError(message: usage)) }
             return .success(.metrics)
+        case "monitor":
+            guard args.count == 1 else { return .failure(CLIParseError(message: usage)) }
+            return .success(.monitor)
         case "detect":
             if args.count == 1 { return .success(.detect(nil)) }
             guard args.count == 2, ClientID.isSafe(args[1]) else {
@@ -114,8 +118,9 @@ public enum CLIParser {
       huanxian tun status [线路 id]
       huanxian tun on|off <线路 id>
       huanxian tun auto on|off
-    外部控制关闭时，status、clients、secrets、logs、metrics、analyze、check、detect、tun status 在本机只读，不会切换。
-    switch、pin、auto、refresh-sub、relogin、tun on、tun off、tun auto 仍需要打开外部控制，并且换线正在运行。detect 只读，不改系统代理。
+      huanxian monitor
+    外部控制关闭时，status、clients、secrets、logs、metrics、analyze、check、detect、tun status、monitor 在本机只读，不会切换。
+    switch、pin、auto、refresh-sub、relogin、tun on、tun off、tun auto 仍需要打开外部控制，并且换线正在运行。detect 和 monitor 只读，不改系统代理，也不调用外部分析。
     """
 }
 
@@ -272,6 +277,8 @@ public enum CLIMain {
             response = call("GET", "/v1/analyze", nil)
         case .metrics:
             response = call("GET", "/v1/metrics", nil)
+        case .monitor:
+            response = call("GET", "/v1/monitor", nil)
         case .detect, .help:
             return CLIResult(code: 2, body: jsonError("usage", CLIParser.usage))
         }
@@ -287,7 +294,7 @@ public enum CLIMain {
 
     private static func readOnly(_ command: CLICommand) -> Bool {
         switch command {
-        case .status, .clients, .secrets, .logs, .metrics, .analyze, .check, .tunStatus:
+        case .status, .clients, .secrets, .logs, .metrics, .analyze, .check, .tunStatus, .monitor:
             return true
         default:
             return false
@@ -360,6 +367,13 @@ public enum CLIMain {
             return CLIResult(code: 0, body: jsonObject(payload))
         case .logs, .metrics, .analyze:
             return CLIResult(code: 0, body: jsonObject(["ok": true, "source": "local", "message": "外部控制关闭，这里只确认本机可读"]))
+        case .monitor:
+            return CLIResult(code: 0, body: jsonObject([
+                "ok": true,
+                "source": "local",
+                "aiCalled": false,
+                "message": "外部控制关闭。监控记录只在换线运行时写入本机，这条命令不测速、不切线、不调用外部分析。电脑睡眠或关机时无法继续监控。",
+            ]))
         case .tunStatus(let id):
             let owner = TunSighting.owner(system: localSystem(env, override: system))
             var lines = ["自动 TUN 关", "source=local"]

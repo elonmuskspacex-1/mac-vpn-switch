@@ -188,6 +188,34 @@ public enum APIRouter {
         switch (request.method, request.path) {
         case ("GET", "/v1/status"):
             return .json(200, engine.snapshot())
+        case ("GET", "/v1/monitor"):
+            guard engine.allowMonitorRead(now: Date()) else {
+                return .message(429, error: "rate_limited", message: "监控查询过于频繁")
+            }
+            return .json(200, engine.monitorStatus())
+        case ("GET", "/v1/monitor/log"):
+            guard engine.allowMonitorRead(now: Date()) else {
+                return .message(429, error: "rate_limited", message: "监控查询过于频繁")
+            }
+            let limit: Int
+            if let raw = request.query["limit"] {
+                guard let parsed = Int(raw), (1...MonitorBoard.pageLimit).contains(parsed) else {
+                    return .message(400, error: "bad_request", message: "limit 需要是 1 到 \(MonitorBoard.pageLimit)")
+                }
+                limit = parsed
+            } else {
+                limit = 20
+            }
+            let before: Date?
+            if let raw = request.query["before"] {
+                guard let date = ISO8601DateFormatter().date(from: raw) else {
+                    return .message(400, error: "bad_request", message: "before 需要是 ISO8601 时间")
+                }
+                before = date
+            } else {
+                before = nil
+            }
+            return .json(200, engine.monitorPage(limit: limit, before: before))
         case ("POST", "/v1/speedtest"):
             return .json(200, engine.speedtest().0)
         case ("POST", "/v1/switch"):

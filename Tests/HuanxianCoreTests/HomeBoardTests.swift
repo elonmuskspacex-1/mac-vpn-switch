@@ -97,6 +97,74 @@ final class HomeBoardTests: XCTestCase {
                 + HomeColumn.gap * (titles.count + 2)
         )
     }
+
+    func testFirstLineSitsAtTheTopOfTheList() {
+        let frame = HomeBoard.listFrame(rowCount: 3)
+        XCTAssertTrue(frame.flipped)
+        XCTAssertFalse(frame.stretchToBottom)
+        XCTAssertEqual(frame.rowMinY.first, 0)
+        XCTAssertEqual(frame.rowMinY, [0, HomeColumn.rowHeight + HomeColumn.gap, (HomeColumn.rowHeight + HomeColumn.gap) * 2])
+        XCTAssertEqual(frame.emptyText, "")
+        let empty = HomeBoard.listFrame(rowCount: 0)
+        XCTAssertEqual(empty.emptyText, "还没有线路")
+        XCTAssertTrue(empty.rowMinY.isEmpty)
+        XCTAssertEqual(HomeBoard.page(snapshot: AppSnapshot(
+            ok: true, title: "", active: "", activeLabel: "", healthy: false, proxy: "", busy: false,
+            autoSwitch: false, autoTun: false, autoManage: false, apiEnabled: false, apiPort: 12721,
+            apiMessage: "", hotkeyEnabled: false, launchAtLogin: false, externalAIEnabled: false,
+            externalAIEndpoint: "", cooldownRemainingSeconds: 0, consecutiveDown: 0, detectIntervalSeconds: 20,
+            lines: [], lastOutput: "", autoExplanation: "", detail: ""
+        ), report: sampleReport(label: nil)).rows.count, 0)
+    }
+
+    func testStatusAndRowsReuseScoreAndDelayTones() {
+        var snapshot = sampleSnapshot()
+        snapshot.lines[0].band = "部分通"
+        snapshot.lines[0].score = 70
+        snapshot.lines[1].latencyMs = 100
+        snapshot.lines[1].reachable = true
+        snapshot.lines[2].score = 40
+        snapshot.lines[2].band = "断"
+        let page = HomeBoard.page(snapshot: snapshot, report: sampleReport(label: nil))
+        XCTAssertEqual(page.status.connectivity, "部分通")
+        XCTAssertEqual(page.status.connectivityTone, .yellow)
+        XCTAssertEqual(page.rows[0].tone, .yellow)
+        XCTAssertTrue(page.rows[0].highlighted)
+        XCTAssertEqual(page.rows[1].tone, .green)
+        snapshot.lines[1].latencyMs = 500
+        XCTAssertEqual(HomeBoard.metricTone(snapshot.lines[1]), .yellow)
+        snapshot.lines[1].latencyMs = 900
+        XCTAssertEqual(HomeBoard.metricTone(snapshot.lines[1]), .red)
+        snapshot.lines[2].paused = true
+        XCTAssertEqual(HomeBoard.metricTone(snapshot.lines[2]), .paused)
+        XCTAssertEqual(HomeColumn.accentActions, ["测速", "详细分析"])
+    }
+
+    func testRefreshingCheckboxesDoesNotTurnSavedSwitchesOn() throws {
+        let dir = makeTempDir()
+        var stored = AppConfig.default
+        stored.autoSwitchEnabled = false
+        stored.autoManageClients = false
+        stored.autoTunEnabled = false
+        stored.save(to: AppPaths(root: dir).config)
+        let engine = Engine(
+            scripts: FakeCtl(fields: [:]),
+            prober: FakeProber(),
+            paths: AppPaths(root: dir),
+            env: ["HUANXIAN_FORBID_SWITCH": "1"]
+        )
+        let snap = engine.snapshot()
+        XCTAssertFalse(snap.autoSwitch)
+        XCTAssertFalse(snap.autoManage)
+        XCTAssertFalse(snap.autoTun)
+        XCTAssertFalse(ToggleGuard.shouldWrite(saved: snap.autoSwitch, next: snap.autoSwitch, userInitiated: false))
+        XCTAssertFalse(ToggleGuard.shouldWrite(saved: snap.autoManage, next: true, userInitiated: false))
+        XCTAssertFalse(ToggleGuard.shouldWrite(saved: false, next: false, userInitiated: true))
+        XCTAssertTrue(ToggleGuard.shouldWrite(saved: false, next: true, userInitiated: true))
+        let loaded = AppConfig.load(from: AppPaths(root: dir).config)
+        XCTAssertFalse(loaded.autoSwitchEnabled)
+        XCTAssertFalse(loaded.autoManageClients)
+    }
 }
 
 private func sampleReport(label: String?) -> AnalysisReport {

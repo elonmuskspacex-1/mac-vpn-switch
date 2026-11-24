@@ -53,6 +53,9 @@ public final class Engine {
     private var proposals: [Int: String] = [:]
     private var clashProviderName = "default"
     private var pauses: [String: LinePause] = [:]
+    private var monitorLog: [MonitorRecord] = []
+    private var notificationGrant = "unknown"
+    private var monitorHits: [Date] = []
     private var probePausedAnyway = false
     private var lastClashPictureValue: ClashPicture?
     private var endpoints: [MihomoEndpoint] = []
@@ -114,6 +117,7 @@ public final class Engine {
         self.lastSwitchAt = state.lastSwitchAt
         self.notified = state.notified
         self.pauses = state.pauses
+        self.monitorLog = MonitorBoard.trim(JSONLFile.load(MonitorRecord.self, from: paths.monitor), now: clock())
         for sample in probeLog {
             probes[sample.client] = sample
         }
@@ -612,6 +616,53 @@ public final class Engine {
         return switchLine(next.id, source: source, reason: "按顺序切换到下一条")
     }
 
+    public func setNotificationGrant(_ granted: Bool?) {
+        withLock {
+            if let granted {
+                notificationGrant = granted ? "granted" : "denied"
+            } else {
+                notificationGrant = "unknown"
+            }
+        }
+    }
+
+    public func monitorStatus() -> MonitorStatus {
+        withLock { monitorStatusUnlocked() }
+    }
+
+    public func monitorPage(limit: Int, before: Date?) -> MonitorPage {
+        withLock {
+            MonitorPage(ok: true, records: MonitorBoard.page(monitorLog, limit: limit, before: before), limit: min(max(1, limit), MonitorBoard.pageLimit))
+        }
+    }
+
+    public func allowMonitorRead(now: Date) -> Bool {
+        withLock {
+            monitorHits = monitorHits.filter { now.timeIntervalSince($0) < MonitorBoard.readWindow }
+            if monitorHits.count >= MonitorBoard.readLimit { return false }
+            monitorHits.append(now)
+            return true
+        }
+    }
+
+    private func monitorStatusUnlocked() -> MonitorStatus {
+        let stamps = lastSiteCheck.merging(probes.mapValues(\.at)) { left, right in max(left, right) }
+        return MonitorBoard.make(
+            lines: snapshotUnlocked().lines,
+            checkedAt: stamps,
+            now: clock(),
+            staleAfter: config.probeStaleSeconds,
+            notification: notificationGrant
+        )
+    }
+
+    private func recordMonitorUnlocked(now: Date) {
+        let status = monitorStatusUnlocked()
+        monitorLog.append(MonitorRecord(at: now, summary: status.summary, anomalyIDs: status.anomalies.map(\.id)))
+        monitorLog = MonitorBoard.trim(monitorLog, now: now)
+        JSONLFile.save(monitorLog, to: paths.monitor)
+    }
+
     public func recentLogs(limit: Int) -> [SwitchLogEntry] {
         withLock {
             Array(switchLog.suffix(max(1, min(limit, 500))))
@@ -689,7 +740,11 @@ public final class Engine {
         if withLock({ config.autoTunEnabled }) {
             _ = applyAutoTun()
         }
-        return (withLock { snapshotUnlocked() }, events)
+        let snap = withLock { () -> AppSnapshot in
+            recordMonitorUnlocked(now: clock())
+            return snapshotUnlocked()
+        }
+        return (snap, events)
     }
 
     private func detectAllHoldingOp() -> [AppEvent] {

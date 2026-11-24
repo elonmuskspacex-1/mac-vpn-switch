@@ -25,6 +25,9 @@ public enum HomeColumn {
     public static let homeActions = ["选择线路", "测速", "刷新", "详细分析"]
     public static let homeToggles = ["自动换线", "自动 TUN", "自动管理客户端"]
     public static let settingsTitle = "设置"
+    public static let accentActions = ["测速", "详细分析"]
+    public static let emptyListText = "还没有线路"
+    public static let rowHeight = 28
     public static let advancedTitles = ["线路", "开机自启", "全局快捷键", "外部控制", "复制令牌", "外部分析", "切换记录"]
 }
 
@@ -36,6 +39,14 @@ public struct HomeButton: Equatable {
     public var identifier: String
 }
 
+public enum HomeTone: String, Equatable {
+    case green
+    case yellow
+    case red
+    case paused
+    case muted
+}
+
 public struct HomeLineRow: Equatable {
     public var id: String
     public var name: String
@@ -44,6 +55,8 @@ public struct HomeLineRow: Equatable {
     public var metricWidth: Int
     public var mark: String
     public var markWidth: Int
+    public var tone: HomeTone
+    public var highlighted: Bool
     public var buttons: [HomeButton]
     public var tooltip: String
 }
@@ -51,8 +64,23 @@ public struct HomeLineRow: Equatable {
 public struct HomeStatus: Equatable {
     public var line: String
     public var connectivity: String
+    public var connectivityTone: HomeTone
     public var proxy: String
     public var recommendation: String
+}
+
+public struct HomeListFrame: Equatable {
+    public var flipped: Bool
+    public var stretchToBottom: Bool
+    public var rowMinY: [Int]
+    public var emptyText: String
+}
+
+public enum ToggleGuard {
+    /// Setting a checkbox from a snapshot must not write config. Only a user click that changes the saved value does.
+    public static func shouldWrite(saved: Bool, next: Bool, userInitiated: Bool) -> Bool {
+        userInitiated && saved != next
+    }
 }
 
 public struct HomePage: Equatable {
@@ -74,10 +102,12 @@ public struct HomeDetail: Equatable {
 
 public enum HomeBoard {
     public static func page(snapshot: AppSnapshot, report: AnalysisReport) -> HomePage {
-        HomePage(
+        let link = connectivity(snapshot)
+        return HomePage(
             status: HomeStatus(
                 line: snapshot.activeLabel.isEmpty ? "未知" : snapshot.activeLabel,
-                connectivity: snapshot.healthy ? "通" : "断",
+                connectivity: link.text,
+                connectivityTone: link.tone,
                 proxy: snapshot.proxy.isEmpty ? "未知" : snapshot.proxy,
                 recommendation: sentence(snapshot: snapshot, report: report)
             ),
@@ -134,6 +164,60 @@ public enum HomeBoard {
         return "还没有足够的测速记录。"
     }
 
+    /// Flipped list: the first row starts at the top. The stack is not stretched to the bottom of the scroll area.
+    public static func listFrame(rowCount: Int, rowHeight: Int = HomeColumn.rowHeight, spacing: Int = HomeColumn.gap) -> HomeListFrame {
+        var origins: [Int] = []
+        if rowCount > 0 {
+            var y = 0
+            for index in 0..<rowCount {
+                origins.append(y)
+                if index + 1 < rowCount { y += rowHeight + spacing }
+            }
+        }
+        return HomeListFrame(
+            flipped: true,
+            stretchToBottom: false,
+            rowMinY: origins,
+            emptyText: rowCount == 0 ? HomeColumn.emptyListText : ""
+        )
+    }
+
+    public static func connectivity(_ snapshot: AppSnapshot) -> (text: String, tone: HomeTone) {
+        let current = snapshot.lines.first { $0.active } ?? snapshot.lines.first { $0.label == snapshot.activeLabel && !snapshot.activeLabel.isEmpty }
+        if let current {
+            switch current.band {
+            case "通": return ("通", .green)
+            case "部分通": return ("部分通", .yellow)
+            case "断": return ("断", .red)
+            default: break
+            }
+        }
+        if snapshot.healthy { return ("通", .green) }
+        return ("断", .red)
+    }
+
+    public static func metricTone(_ line: LineStatus) -> HomeTone {
+        if !line.enabled { return .muted }
+        if line.paused { return .paused }
+        if line.score != nil {
+            let band = line.band.isEmpty ? ScoreRules.band(for: line.score ?? 0) : line.band
+            switch band {
+            case "通": return .green
+            case "部分通": return .yellow
+            case "断": return .red
+            default: break
+            }
+        }
+        if line.reachable == false { return .red }
+        if line.latencyMs == nil { return .muted }
+        switch DelayTone.tone(milliseconds: line.latencyMs, timedOut: false) {
+        case .green: return .green
+        case .yellow: return .yellow
+        case .red, .timeout: return .red
+        case .unset: return .muted
+        }
+    }
+
     public static func metric(_ line: LineStatus) -> String {
         if !line.enabled { return "停用" }
         if line.paused { return "暂停" }
@@ -178,6 +262,8 @@ public enum HomeBoard {
             metricWidth: HomeColumn.metric,
             mark: line.active ? "当前" : "",
             markWidth: HomeColumn.mark,
+            tone: metricTone(line),
+            highlighted: line.active,
             buttons: buttons,
             tooltip: notes.joined(separator: "\n")
         )

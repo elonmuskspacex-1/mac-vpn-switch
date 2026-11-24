@@ -16,6 +16,7 @@ public struct AppPaths: Equatable {
     public var state: URL { root.appendingPathComponent("state.json") }
     public var aiKey: URL { root.appendingPathComponent("ai.key") }
     public var subscriptionStats: URL { root.appendingPathComponent("subscription-stats.json") }
+    public var monitor: URL { root.appendingPathComponent("monitor.jsonl") }
 
     public static func production(home: String = NSHomeDirectory()) -> AppPaths {
         AppPaths(

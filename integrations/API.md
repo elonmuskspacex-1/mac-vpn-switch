@@ -174,6 +174,45 @@ Authorization: Bearer <令牌>
 
 `probes` 含 `client`、`reachable`、`latencyMs`、`at`。`detects` 含 `active`、`healthy`、`at`。给 Hermes 或 Grok Bot 自己做判断，再调用 `switch`。这里没有订阅和密钥。
 
+## monitor
+
+本地 24 小时监控只读，走已经在跑的检测，不会另外再开一轮轮询，也不会因为这次查询去测速、切线、启停客户端或改 TUN。不会调用外部分析。
+
+`GET /v1/monitor`
+
+`health` 只有四种：`fresh`（测量还在有效期内）、`stale`（有过测量但已过期）、`untested`（还没有测过）、`offline`（进程不在或这次明确失败）。`up` 只在 `fresh` 或 `offline` 时有真假；`stale` 和 `untested` 的 `up` 是空的，不能当成健康。`aiCalled` 固定是 false。响应里没有令牌、订阅地址或脚本输出。
+
+`notification`：`granted` 表示系统通知权限已经允许；`denied` 表示未授权，异常只留在本机；`unknown` 表示还没确认。未授权时不会假装已经弹出通知。
+
+```json
+{
+  "ok": true,
+  "summary": "在看 3 条。离线 0，过期 1，未测 1，这次没通过 0。系统通知权限尚未确认。",
+  "lines": [
+    {"id": "clash", "label": "mihomo", "health": "fresh", "up": true, "checkedAt": "2026-11-24T00:00:00Z", "paused": false}
+  ],
+  "anomalies": [],
+  "notification": "unknown",
+  "aiCalled": false
+}
+```
+
+`GET /v1/monitor/log?limit=20&before=2026-11-24T00:00:00Z`
+
+`limit` 缺省 20，只能是 1 到 50。`before` 如果带了，必须是 ISO8601。返回这一时刻之前的记录，最多 50 条。记录只保留 24 小时，并且最多 500 条。同一轮检测只记一条，睡醒不会把错过的次数补记完。
+
+10 秒内同一进程最多 30 次监控查询，超过返回 `429`，`error` 是 `rate_limited`。
+
+电脑睡眠或关机时换线进程不在跑，这段时间没有监控记录。
+
+```bash
+TOKEN=$(cat "$HOME/Library/Application Support/换线/token")
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:12721/v1/monitor
+curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:12721/v1/monitor/log?limit=20"
+```
+
+外部控制关闭时，`huanxian monitor` 只说明本机不会测速或切线，不读取订阅。
+
 ## curl
 
 ```bash
