@@ -29,12 +29,16 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     var onOpen: () -> Void = {}
     var onSaveClients: ([ClientSpec]) -> String? = { _ in nil }
     var onTestDetect: (String) -> Void = { _ in }
+    var onURLCheckPrepare: () -> (URLCheckBoard, [URLCheckLine], URLCheckReport?) = { (.standard, [], nil) }
+    var onURLCheckSave: (URLCheckBoard) -> Void = { _ in }
+    var onURLCheckRun: (URLCheckBoard, [String], URLCheckCancel, @escaping (URLCheckReport) -> Void) -> Void = { _, _, _, _ in }
     var clientNote = ""
     var hotkeyMessage = HotkeySpec.summary
     var launchMessage = "开机自启默认关闭"
 
     private let detailWindow: NSWindow
     private let settingsWindow: NSWindow
+    private let urlPanel = URLCheckPanel()
     private let lineValue = NSTextField(labelWithString: "未知")
     private let healthValue = NSTextField(labelWithString: "断")
     private let proxyValue = NSTextField(labelWithString: "未知")
@@ -183,6 +187,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         detailWindow.orderOut(nil)
         settingsWindow.orderOut(nil)
+        urlPanel.window.orderOut(nil)
         sender.orderOut(nil)
         NSApp.setActivationPolicy(.accessory)
         return false
@@ -780,6 +785,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         case "测速": onSpeedtest()
         case "刷新": onRefresh()
         case "详细分析": openDetail()
+        case "网址检测": openURLCheck()
         default: break
         }
     }
@@ -789,6 +795,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         fillDetail(HomeBoard.detail(snapshot: snap, report: lastReport))
         detailWindow.center()
         orderFront(detailWindow)
+    }
+
+    @objc private func openURLCheck() {
+        let loaded = onURLCheckPrepare()
+        urlPanel.onSave = onURLCheckSave
+        urlPanel.onRun = onURLCheckRun
+        urlPanel.show(board: loaded.0, lines: loaded.1, last: loaded.2)
+        orderFront(urlPanel.window)
     }
 
     @objc private func openSettings() {

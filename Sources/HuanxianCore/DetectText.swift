@@ -61,7 +61,7 @@ public struct ProcessCtlRunner: CtlRunning {
     }
 
     public init(env: [String: String]? = nil, home: String? = nil) {
-        let env = env ?? ProcessInfo.processInfo.environment
+        let env = env ?? AppEnvironment.runtime(ProcessInfo.processInfo.environment)
         self.init(
             scriptPath: CtlPath.resolve(env: env, home: home ?? NSHomeDirectory()),
             forbidSwitch: env["HUANXIAN_FORBID_SWITCH"] == "1"

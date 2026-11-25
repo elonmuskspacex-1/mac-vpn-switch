@@ -245,7 +245,7 @@ make install  # 安装到 ~/Applications/换线.app
 
 逻辑在 `Sources/HuanxianCore`，可以用 `swift test` 在 Linux 上跑。菜单栏、主窗口、通知、全局快捷键和登录项在 `Sources/Huanxian`，需要 Mac 上的 AppKit。
 
-测试里的切换用注入的假脚本。真脚本路径上还有一道 `HUANXIAN_FORBID_SWITCH=1`：`make test` 和 `make detect` 会带上它。正常打开 App 时没有这个变量，手动切换可以执行。
+测试里的切换用注入的假脚本。`make test` 和 `make detect` 会同时带上 `HUANXIAN_TEST_HARNESS=1` 和 `HUANXIAN_FORBID_SWITCH=1`。只带后面那个时，正常打开的 App 会忽略它。`make app` 和 `make install` 不带这两个变量。主窗口的「网址检测」是一次性网页探测，不计入自动换线。
 
 支持目录可以用 `HUANXIAN_SUPPORT_DIR` 指到别处，测试会这么做。日常使用不用设。
 

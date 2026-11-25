@@ -92,7 +92,7 @@ public final class Engine {
         self.prober = prober
         self.paths = paths
         self.clock = clock
-        self.env = env ?? ProcessInfo.processInfo.environment
+        self.env = env ?? AppEnvironment.runtime(ProcessInfo.processInfo.environment)
         self.transport = transport ?? URLSessionInsightTransport()
         self.sites = sites
         self.secrets = secrets ?? MemorySecretStore()
@@ -946,6 +946,40 @@ public final class Engine {
         )
         withLock { endpoints = found }
         return found
+    }
+
+    public func urlCheckBoard() -> URLCheckBoard {
+        URLCheckBoard.load(from: paths.urlChecks)
+    }
+
+    public func saveURLCheckBoard(_ board: URLCheckBoard) {
+        board.save(to: paths.urlChecks)
+    }
+
+    public func lastURLCheck() -> URLCheckReport? {
+        URLCheckReport.load(from: paths.urlCheckLast)
+    }
+
+    /// Fresh listeners only. Does not write clients.json, change the system proxy, or touch automatic scores.
+    public func urlCheckLines() -> [URLCheckLine] {
+        let found = rediscover()
+        let system = native.readSystem()
+        return withLock {
+            clients.filter(\.enabled).map { spec in
+                let discovered = found.first { $0.clientID == spec.id }?.mixedPort ?? 0
+                let port = discovered > 0 ? discovered : spec.proxyPort
+                let listening = port > 0 && system.listener(port: port) != nil
+                return URLCheckLine(id: spec.id, label: spec.label, port: port, kind: spec.proxyProtocol, listening: listening)
+            }
+        }
+    }
+
+    public func runURLCheck(lineIDs: [String], board: URLCheckBoard, fetch: URLFetching, cancel: URLCheckCancel = URLCheckCancel()) -> URLCheckReport {
+        let wanted = Set(lineIDs)
+        let lines = urlCheckLines().filter { wanted.contains($0.id) && board.lineOn[$0.id] != false }
+        let report = URLCheckRunner.run(lines: lines, items: URLCheckCatalog.selectedItems(board), fetch: fetch, cancel: cancel)
+        report.save(to: paths.urlCheckLast)
+        return report
     }
 
     private func classified(records: [ProcessRecord], tcp: [PortListener], configs: [String: String]) -> [Int: PortRole] {

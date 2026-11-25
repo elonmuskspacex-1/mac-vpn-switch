@@ -393,19 +393,58 @@ final class RunnerTests: XCTestCase {
     }
 
     func testDefaultInitHonorsForbidEnvironment() {
+        let previousForbid = getenv("HUANXIAN_FORBID_SWITCH").map { String(cString: $0) }
+        let previousHarness = getenv("HUANXIAN_TEST_HARNESS").map { String(cString: $0) }
         setenv("HUANXIAN_FORBID_SWITCH", "1", 1)
-        setenv("HUANXIAN_TEST_HARNESS", "1", 1)
+        unsetenv("HUANXIAN_TEST_HARNESS")
         defer {
-            unsetenv("HUANXIAN_FORBID_SWITCH")
-            unsetenv("HUANXIAN_TEST_HARNESS")
+            if let previousForbid { setenv("HUANXIAN_FORBID_SWITCH", previousForbid, 1) } else { unsetenv("HUANXIAN_FORBID_SWITCH") }
+            if let previousHarness { setenv("HUANXIAN_TEST_HARNESS", previousHarness, 1) } else { unsetenv("HUANXIAN_TEST_HARNESS") }
         }
+        let leaked = ProcessCtlRunner()
+        XCTAssertFalse(leaked.forbidSwitch)
+        setenv("HUANXIAN_TEST_HARNESS", "1", 1)
         let runner = ProcessCtlRunner()
         let result = runner.run(["switch", "shadowrocket"])
         XCTAssertEqual(result.code, 126)
         XCTAssertFalse(result.stdout.contains("switch"))
+        let explicit = ProcessCtlRunner(env: ["HUANXIAN_FORBID_SWITCH": "1"])
+        XCTAssertEqual(explicit.run(["activate"]).code, 126)
         let installed = AppEnvironment.runtime(["HUANXIAN_FORBID_SWITCH": "1"])
         XCTAssertNil(installed["HUANXIAN_FORBID_SWITCH"])
         let harness = AppEnvironment.runtime(["HUANXIAN_FORBID_SWITCH": "1", "HUANXIAN_TEST_HARNESS": "1"])
         XCTAssertEqual(harness["HUANXIAN_FORBID_SWITCH"], "1")
+    }
+
+    func testMakeTestKeepsHarnessOffTheInstallRecipe() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let text = try String(contentsOf: root.appendingPathComponent("Makefile"), encoding: .utf8)
+        for name in ["test", "detect"] {
+            let body = makefileRecipe(name, text)
+            XCTAssertTrue(body.contains("HUANXIAN_FORBID_SWITCH=1"), name)
+            XCTAssertTrue(body.contains("HUANXIAN_TEST_HARNESS=1"), name)
+        }
+        for name in ["build", "app", "install", "open"] {
+            XCTAssertFalse(makefileRecipe(name, text).contains("HUANXIAN_"), name)
+        }
+    }
+
+    private func makefileRecipe(_ name: String, _ text: String) -> String {
+        var collecting = false
+        var lines: [String] = []
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.hasPrefix("\(name):") {
+                collecting = true
+                continue
+            }
+            if collecting {
+                if !line.isEmpty && !line.hasPrefix("\t") && !line.hasPrefix(" ") { break }
+                lines.append(String(line))
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 }

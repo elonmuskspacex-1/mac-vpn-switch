@@ -170,7 +170,7 @@ public enum CLIMain {
         scripts: ScriptRunning? = nil,
         system: SystemView? = nil
     ) -> CLIResult {
-        let env = env ?? ProcessInfo.processInfo.environment
+        let env = env ?? AppEnvironment.runtime(ProcessInfo.processInfo.environment)
         let paths = paths ?? AppPaths.resolve(env: env)
         switch CLIParser.parse(args) {
         case .failure(let error):

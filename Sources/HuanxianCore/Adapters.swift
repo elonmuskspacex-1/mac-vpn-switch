@@ -252,7 +252,7 @@ public final class ProcessScriptRunner: ScriptRunning {
     }
 
     public init(env: [String: String]? = nil) {
-        let env = env ?? ProcessInfo.processInfo.environment
+        let env = env ?? AppEnvironment.runtime(ProcessInfo.processInfo.environment)
         self.forbidSwitch = env["HUANXIAN_FORBID_SWITCH"] == "1"
     }
 

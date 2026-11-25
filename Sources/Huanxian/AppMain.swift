@@ -122,6 +122,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func wireWindow() {
+        windowController.onURLCheckPrepare = { [weak self] in
+            guard let self else { return (.standard, [], nil) }
+            return (self.engine.urlCheckBoard(), self.engine.urlCheckLines(), self.engine.lastURLCheck())
+        }
+        windowController.onURLCheckSave = { [weak self] board in
+            self?.engine.saveURLCheckBoard(board)
+        }
+        windowController.onURLCheckRun = { [weak self] board, ids, cancel, done in
+            guard let self else { return }
+            let fetch = ProxyURLFetcher()
+            DispatchQueue.global(qos: .userInitiated).async {
+                let report = self.engine.runURLCheck(lineIDs: ids, board: board, fetch: fetch, cancel: cancel)
+                DispatchQueue.main.async { done(report) }
+            }
+        }
         windowController.onSpeedtest = { [weak self] in self?.speedtest() }
         windowController.onRefresh = { [weak self] in self?.refresh() }
         windowController.onSwitch = { [weak self] id in self?.switchLine(id, source: .window) }

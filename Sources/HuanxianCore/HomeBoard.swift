@@ -27,7 +27,7 @@ public enum HomeColumn {
         + button * HomeButtonKind.allCases.count
         + gap * (HomeButtonKind.allCases.count + 2)
     public static let columnTitles = ["名称", "状态", "当前"]
-    public static let homeActions = ["选择线路", "测速", "刷新", "详细分析"]
+    public static let homeActions = ["选择线路", "测速", "刷新", "详细分析", "网址检测"]
     public static let homeToggles = ["自动换线", "自动 TUN", "自动管理客户端"]
     public static let settingsTitle = "设置"
     public static let accentActions = ["测速", "详细分析"]

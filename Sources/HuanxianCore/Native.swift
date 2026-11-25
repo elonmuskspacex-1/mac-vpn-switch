@@ -873,7 +873,7 @@ public final class EmptyNative: NativeControlling {
 public final class DarwinNativeControl: NativeControlling {
     public var forbidSwitch: Bool
     public init(env: [String: String]? = nil) {
-        let env = env ?? ProcessInfo.processInfo.environment
+        let env = env ?? AppEnvironment.runtime(ProcessInfo.processInfo.environment)
         forbidSwitch = env["HUANXIAN_FORBID_SWITCH"] == "1"
     }
 

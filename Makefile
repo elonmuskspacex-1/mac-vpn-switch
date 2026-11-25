@@ -24,13 +24,14 @@ install: app
 	cp -R "$(APP)" "$(INSTALL)"
 	if [ "$$(uname)" = "Darwin" ]; then xattr -cr "$(INSTALL)" || true; codesign --force --deep --sign - "$(INSTALL)"; fi
 
-# swift test does not run switch or activate. HUANXIAN_FORBID_SWITCH blocks both.
+# swift test does not run switch or activate.
+# Both variables are required. The app ignores FORBID unless TEST_HARNESS is also set.
 test:
-	HUANXIAN_FORBID_SWITCH=1 swift test
-	if [ "$$(uname)" = "Darwin" ]; then $(MAKE) build; fi
+	HUANXIAN_FORBID_SWITCH=1 HUANXIAN_TEST_HARNESS=1 swift test
+	if [ "$$(uname)" = "Darwin" ]; then env -u HUANXIAN_FORBID_SWITCH -u HUANXIAN_TEST_HARNESS $(MAKE) build; fi
 
 detect: build
-	HUANXIAN_FORBID_SWITCH=1 $(BIN) detect
+	HUANXIAN_FORBID_SWITCH=1 HUANXIAN_TEST_HARNESS=1 $(BIN) detect
 
 open: install
 	open "$(INSTALL)"
