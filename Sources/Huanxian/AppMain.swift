@@ -37,29 +37,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var delayGeneration = 0
 
     override init() {
-        let runner = ProcessScriptRunner()
+        let runtimeEnv = AppEnvironment.runtime(ProcessInfo.processInfo.environment)
+        let runner = ProcessScriptRunner(env: runtimeEnv)
         let config = AppConfig.load(from: AppPaths.resolve().config)
         let prober = HTTPProxyProber(
             targetHost: config.probeTargetHost,
             targetPort: config.probeTargetPort,
             path: config.probePath
         )
-        let clash = ClashAPIController()
+        let clash = ClashAPIController(env: runtimeEnv)
         engine = Engine(
             scripts: runner,
             prober: prober,
             paths: AppPaths.resolve(),
+            env: runtimeEnv,
             sites: ProxySiteChecker(),
             secrets: KeychainSecretStore(),
             subscription: ClashSubscriptionWorker(),
             login: AccessibilityLoginFiller(),
-            native: DarwinNativeControl(),
+            native: DarwinNativeControl(env: runtimeEnv),
             fetcher: DirectSubscriptionFetcher(),
             links: WorkspaceLinkOpener(),
             clashPictures: clash,
             portClassifier: LoopbackPortClassifier(),
             tunActor: AppTunActor(clash: clash),
-            appControl: DarwinAppControl()
+            appControl: DarwinAppControl(env: runtimeEnv)
         )
         windowController = MainWindowController()
         super.init()

@@ -69,7 +69,8 @@ final class ClientManageTests: XCTestCase {
         _ = harness.engine.setAutoManage(true)
         XCTAssertFalse(harness.engine.snapshot().autoTun)
         let manual = harness.engine.switchLine("clash", source: .menu, reason: nil)
-        XCTAssertTrue(manual.ok)
+        XCTAssertFalse(manual.ok)
+        XCTAssertEqual(manual.error, "partial")
         XCTAssertEqual(harness.apps.quits, ["shadowrocket"])
         XCTAssertTrue(manual.message.contains("未独占") || manual.message.contains("仍在"))
         let quitsAfterManual = harness.apps.quits.count

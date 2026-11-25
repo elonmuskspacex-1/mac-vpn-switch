@@ -231,7 +231,7 @@ final class NativeModeTests: XCTestCase {
             httpEnabled: true,
             httpHost: "127.0.0.1",
             httpPort: 7890,
-            listeners: [PortListener(port: 7890, process: "mihomo")],
+            listeners: [PortListener(port: 7890, process: "mihomo"), PortListener(port: 1082, process: "Shadowrocket", pid: 2)],
             processes: ["mihomo", "极连云"]
         )
         let ctl = FakeCtl(fields: [:])
@@ -276,7 +276,7 @@ final class NativeModeTests: XCTestCase {
         )
         let attempt = engine.switchLine("jilianyun", source: .menu, reason: nil)
         XCTAssertFalse(attempt.ok)
-        XCTAssertTrue(attempt.message.contains("客户端未连接"))
+        XCTAssertTrue(attempt.message.contains("没有发现对应进程"))
         XCTAssertTrue(native.applied.isEmpty)
     }
 
@@ -321,6 +321,24 @@ private final class FakeNative: NativeControlling {
             return CtlResult(code: 126, stdout: "", stderr: "forbidden: activate blocked by HUANXIAN_FORBID_SWITCH\n")
         }
         appliedStore.append((port, kind))
+        var next = view
+        switch kind {
+        case .http:
+            next.httpEnabled = true
+            next.httpHost = "127.0.0.1"
+            next.httpPort = port
+            next.httpsEnabled = true
+            next.httpsHost = "127.0.0.1"
+            next.httpsPort = port
+            next.socksEnabled = false
+        case .socks:
+            next.socksEnabled = true
+            next.socksHost = "127.0.0.1"
+            next.socksPort = port
+            next.httpEnabled = false
+            next.httpsEnabled = false
+        }
+        view = next
         return CtlResult(code: 0, stdout: "proxy 127.0.0.1:\(port)\n", stderr: "")
     }
 

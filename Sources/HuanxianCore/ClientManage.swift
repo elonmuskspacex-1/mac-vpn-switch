@@ -238,6 +238,33 @@ public enum ProxyPlan {
     }
 }
 
+public enum SwitchCheck {
+    public enum Verdict: Equatable {
+        case success
+        case partial(String)
+        case failed(String)
+    }
+
+    /// `setProxy` exiting 0 is not enough. A live system proxy that is still the old port is a failure.
+    /// An empty proxy snapshot means this caller did not model readback, so the exit code stands.
+    public static func judge(port: Int, kind: ProxyProtocol, code: Int32, stderr: String, system: SystemView, exclusiveNote: String) -> Verdict {
+        if code != 0 {
+            let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .failed(detail.isEmpty ? "切换没有完成（退出码 \(code)）。" : detail)
+        }
+        let sawProxy = system.httpEnabled || system.httpsEnabled || system.socksEnabled
+        if sawProxy && !ProxyPlan.matches(system: system, port: port, kind: kind) {
+            let now = StatusText.systemProxy(system)
+            let shown = now.isEmpty ? "另一组代理" : now
+            return .failed("系统代理读回是 \(shown)，不是 127.0.0.1:\(port)。没有把它当成切换成功。")
+        }
+        if !exclusiveNote.isEmpty {
+            return .partial(exclusiveNote)
+        }
+        return .success
+    }
+}
+
 public enum StatusText {
     /// The string the menu, main window, and API all show. Empty proxy means we could not name a live endpoint.
     public static func menu(activeLabel: String, proxy: String) -> String {

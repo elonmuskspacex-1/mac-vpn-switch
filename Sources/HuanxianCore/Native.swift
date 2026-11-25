@@ -29,11 +29,13 @@ public struct SocketListener: Equatable {
 
 public struct ProcessRecord: Equatable {
     public var pid: Int
+    public var ppid: Int
     public var name: String
     public var command: String
 
-    public init(pid: Int, name: String, command: String) {
+    public init(pid: Int, name: String, command: String, ppid: Int = 0) {
         self.pid = pid
+        self.ppid = ppid
         self.name = name
         self.command = command
     }
@@ -960,6 +962,15 @@ public final class DarwinNativeControl: NativeControlling {
             }
             return CtlResult(code: 1, stdout: "", stderr: "系统代理读回和要设置的不一致，已尝试恢复原来的代理。\n\(text)\n\(restored)")
         }
+        if let live = ScutilProxyText.read(runProgram("/usr/sbin/scutil", ["--proxy"])),
+           !ProxyPlan.matches(system: live, port: port, kind: kind) {
+            var restored = ""
+            for command in ProxyPlan.restoreCommands(service: service, saved: backup) {
+                restored += run(command)
+            }
+            let now = StatusText.systemProxy(live)
+            return CtlResult(code: 1, stdout: "", stderr: "scutil 读回是 \(now.isEmpty ? "另一组代理" : now)，不是 127.0.0.1:\(port)。已尝试恢复原来的代理。\n\(restored)")
+        }
         return CtlResult(code: 0, stdout: "proxy 127.0.0.1:\(port)\n", stderr: text)
     }
 
@@ -1029,12 +1040,12 @@ enum DarwinProcesses {
             let name = command.split(separator: " ").first.map { part in
                 part.split(separator: "/").last.map(String.init) ?? String(part)
             } ?? command
-            return ProcessRecord(pid: Int(pair.pid), name: name, command: command)
+            return ProcessRecord(pid: Int(pair.pid), name: name, command: command, ppid: pair.ppid)
         }
     }
 
     /// Arguments of this user's processes via `sysctl`, not `ps`.
-    static func commandLines() -> [(pid: Int32, command: String)] {
+    static func commandLines() -> [(pid: Int32, ppid: Int, command: String)] {
         var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
         var size = 0
         if call(&name, nil, &size) != 0 || size <= 0 { return [] }
@@ -1045,11 +1056,13 @@ enum DarwinProcesses {
         }
         if listed != 0 { return [] }
         let used = size / MemoryLayout<kinfo_proc>.stride
-        var lines: [(pid: Int32, command: String)] = []
+        var lines: [(pid: Int32, ppid: Int, command: String)] = []
         for proc in info.prefix(used) {
             let pid = proc.kp_proc.p_pid
             if pid <= 0 { continue }
-            if let line = arguments(pid: pid), !line.isEmpty { lines.append((pid, line)) }
+            if let line = arguments(pid: pid), !line.isEmpty {
+                lines.append((pid, Int(proc.kp_eproc.e_ppid), line))
+            }
         }
         return lines
     }

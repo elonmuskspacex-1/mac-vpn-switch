@@ -313,7 +313,7 @@ public final class Engine {
 
     /// Runs inside the one switch operation. Does nothing while auto-manage is off.
     /// A stuck tunnel stops the switch before the proxy changes. Others are quit only after the new proxy is in place.
-    private func manageAroundProxy(spec: ClientSpec, apply: () -> CtlResult) -> (CtlResult, String) {
+    private func manageAroundProxy(spec: ClientSpec, port: Int, apply: () -> CtlResult) -> (CtlResult, String) {
         guard withLock({ config.autoManageClients }) else { return (apply(), "") }
         if env["HUANXIAN_FORBID_SWITCH"] == "1" {
             return (CtlResult(code: 126, stdout: "", stderr: "forbidden: activate blocked by HUANXIAN_FORBID_SWITCH\n"), "")
@@ -326,6 +326,11 @@ public final class Engine {
         }
         let switched = apply()
         if switched.code != 0 { return (switched, "") }
+        let after = native.readSystem()
+        let sawProxy = after.httpEnabled || after.httpsEnabled || after.socksEnabled
+        if sawProxy && !ProxyPlan.matches(system: after, port: port, kind: spec.proxyProtocol) {
+            return (CtlResult(code: 1, stdout: "", stderr: "系统代理读回不是 127.0.0.1:\(port)，没有继续退出其它客户端。\n"), "")
+        }
         let leftover = retireOthers(keeping: spec.id)
         return (switched, leftover)
     }
@@ -1097,48 +1102,49 @@ public final class Engine {
             }
             switched = scripts.run(scriptPath: spec.scriptPath, args: args, timeout: timeout)
         } else {
-            let system = native.readSystem()
-            var endpoint = withLock { endpoints.first { $0.clientID == spec.id } }
-            var port = (endpoint?.mixedPort ?? 0) > 0 ? endpoint!.mixedPort : spec.proxyPort
+            let found = freshEndpoint(spec)
+            var endpoint = found.endpoint
+            var port = found.port
             if let listenerPort {
                 let pid = endpoint?.pid ?? 0
                 func owned(_ view: SystemView, pid: Int) -> [Int] {
                     view.listeners.filter { pid == 0 || $0.pid == pid }.map(\.port)
                 }
-                if owned(system, pid: pid).contains(listenerPort) {
+                if owned(native.readSystem(), pid: pid).contains(listenerPort) {
                     port = listenerPort
-                } else {
-                    let refreshed = rediscover()
-                    endpoint = refreshed.first { $0.clientID == spec.id }
-                    let nextPID = endpoint?.pid ?? pid
-                    if owned(native.readSystem(), pid: nextPID).contains(listenerPort) {
-                        port = listenerPort
-                    } else if let mixed = endpoint?.mixedPort, mixed > 0 {
-                        port = mixed
-                        why = "节点端口 \(listenerPort) 已变，改用 \(mixed)"
-                    }
+                } else if let mixed = endpoint?.mixedPort, mixed > 0 {
+                    port = mixed
+                    why = "节点端口 \(listenerPort) 已变，改用 \(mixed)"
                 }
             }
-            let family = spec.id == "jilianyun" || spec.id == "swiftgate" || spec.id == "clashverge" || (spec.id == "clash" && endpoint != nil)
-            let apply = { () -> CtlResult in
-                if family {
-                    let listening = port > 0 && self.native.readSystem().listener(port: port) != nil
-                    if !listening {
-                        let bundle = endpoint?.bundleID ?? MihomoFamily.bundleID(for: spec.id)
-                        if !bundle.isEmpty { _ = self.native.openBundle(bundle) }
-                        return CtlResult(code: 1, stdout: "", stderr: "客户端未连接\n")
-                    }
-                    return self.native.setProxy(port: port, kind: spec.proxyProtocol)
+            let listening = port > 0 && native.readSystem().listener(port: port) != nil
+            if !listening {
+                switched = CtlResult(code: 1, stdout: "", stderr: missingPortMessage(spec: spec, endpoint: endpoint, port: port) + "\n")
+            } else {
+                let apply = { () -> CtlResult in
+                    self.native.setProxy(port: port, kind: spec.proxyProtocol)
                 }
-                if spec.id == "shadowrocket", system.listener(port: spec.proxyPort) == nil {
-                    _ = self.native.openApplication("Shadowrocket")
-                    return self.native.setProxy(port: spec.proxyPort, kind: spec.proxyProtocol)
+                let managed = manageAroundProxy(spec: spec, port: port, apply: apply)
+                let verdict = SwitchCheck.judge(
+                    port: port,
+                    kind: spec.proxyProtocol,
+                    code: managed.0.code,
+                    stderr: managed.0.stderr,
+                    system: native.readSystem(),
+                    exclusiveNote: managed.1
+                )
+                switch verdict {
+                case .success:
+                    switched = managed.0
+                    why += "。发现端口 \(port)"
+                case .partial(let note):
+                    switched = CtlResult(code: 2, stdout: managed.0.stdout, stderr: note + "\n")
+                    why = "部分完成：系统代理已指向 \(label(spec.id)) 127.0.0.1:\(port)，但\(note)"
+                case .failed(let detail):
+                    switched = CtlResult(code: managed.0.code == 0 ? 1 : managed.0.code, stdout: "", stderr: detail + "\n")
+                    why = detail
                 }
-                return self.native.setProxy(port: spec.proxyPort, kind: spec.proxyProtocol)
             }
-            let managed = manageAroundProxy(spec: spec, apply: apply)
-            switched = managed.0
-            if !managed.1.isEmpty { why += "。" + managed.1 }
         }
         let output = DetectMerge.combined(switched)
         if switched.code == 0 {
@@ -1186,8 +1192,11 @@ public final class Engine {
             let named = label(client)
             let message: String
             if switched.code == 0 {
-                message = why.contains("未独占") ? "已切换到\(named)。\(why)" : "已切换到\(named)"
+                message = "已切换到\(named)。\(why)"
                 lastOutput = output
+            } else if switched.code == 2 {
+                message = why
+                lastOutput = message
             } else {
                 let detail = output.trimmingCharacters(in: .whitespacesAndNewlines)
                 message = detail.isEmpty
@@ -1195,9 +1204,10 @@ public final class Engine {
                     : "切换到\(named)失败（退出码 \(switched.code)）。\n\(detail)"
                 lastOutput = message
             }
+            let failure = switched.code == 0 ? nil : (switched.code == 2 ? "partial" : "script_failed")
             return SwitchAttempt(
                 ok: switched.code == 0,
-                error: switched.code == 0 ? nil : "script_failed",
+                error: failure,
                 message: message,
                 retryAfterSeconds: nil,
                 log: entry,
@@ -1392,6 +1402,14 @@ public final class Engine {
         ClientCatalog.label(for: id, in: clients)
     }
 
+    private func discoveredRunState(_ line: ClientSpec) -> String {
+        var text = ClientManage.presence(clientID: line.id, system: lastSystem).text
+        if line.proxyPort == 0, let mixed = endpoints.first(where: { $0.clientID == line.id })?.mixedPort, mixed > 0 {
+            text += " · 发现端口 \(mixed)"
+        }
+        return text
+    }
+
     private func snapshotUnlocked() -> AppSnapshot {
         let summary = currentSummaryUnlocked()
         let live = proxyStatusUnlocked(summary: summary)
@@ -1430,7 +1448,7 @@ public final class Engine {
                 pauseReason: pauses[line.id]?.banner ?? "",
                 tunOn: lastTunOwner?.clientID == line.id,
                 tunDetail: tunNotes[line.id] ?? (lastTunOwner?.clientID == line.id ? (lastTunOwner?.detail ?? "") : ""),
-                runState: ClientManage.presence(clientID: line.id, system: lastSystem).text
+                runState: discoveredRunState(line)
             )
         }
         let synthetic = ["HEALTHY": summary.healthy ? "1" : "0"]
@@ -1457,7 +1475,7 @@ public final class Engine {
             detectIntervalSeconds: config.detectIntervalSeconds,
             lines: lines,
             lastOutput: lastOutput,
-            autoExplanation: explain(decisionUnlocked()),
+            autoExplanation: explainUnlocked(),
             detail: live.note.isEmpty ? (summary.conflict ? summary.detail : "") : live.note
         )
     }
@@ -1488,6 +1506,50 @@ public final class Engine {
         )
         let proxy = shown.consistent ? shown.proxy : shown.note
         return (shown.label, proxy, shown.consistent ? "" : shown.note, true)
+    }
+
+    private func freshEndpoint(_ spec: ClientSpec) -> (endpoint: MihomoEndpoint?, port: Int) {
+        func pick(_ list: [MihomoEndpoint]) -> (MihomoEndpoint?, Int) {
+            let endpoint = list.first { $0.clientID == spec.id }
+            let discovered = endpoint?.mixedPort ?? 0
+            let port = discovered > 0 ? discovered : spec.proxyPort
+            return (endpoint, port)
+        }
+        var found = pick(rediscover())
+        let ready = { found.1 > 0 && self.native.readSystem().listener(port: found.1) != nil }
+        if found.0?.running == true && !ready() {
+            for _ in 0..<2 {
+                linger(0.3)
+                found = pick(rediscover())
+                if ready() { break }
+            }
+        }
+        return found
+    }
+
+    private func missingPortMessage(spec: ClientSpec, endpoint: MihomoEndpoint?, port: Int) -> String {
+        let name = spec.label
+        if endpoint == nil || endpoint?.running != true {
+            return "\(name) 没有发现对应进程。系统代理未改。"
+        }
+        if port <= 0 {
+            return "\(name) 的进程在（pid \(endpoint?.pid ?? 0)），但没有发现正在监听的代理端口。配置端口是 \(spec.proxyPort)。系统代理未改。"
+        }
+        return "\(name) 的端口 \(port) 没有在监听。系统代理未改。"
+    }
+
+    private func explainUnlocked() -> String {
+        if !config.autoSwitchEnabled { return "自动换线已关闭" }
+        guard sites != nil else { return explain(decisionUnlocked()) }
+        let id = currentSummaryUnlocked().id
+        if let card = scoreHistory[id]?.last {
+            if card.score >= 60 {
+                return "当前线路评分 \(card.score)，没有连续 3 次低于 60，不会自动换。"
+            }
+            let count = pauses[id]?.failures ?? 0
+            return "当前线路评分 \(card.score)，连续低于 60 分 \(count) 次。满 3 次会暂停。"
+        }
+        return "还没有站点评分。自动换线看的是连续 3 次低于 60，不是旧的 2 次检测。"
     }
 
     private func explain(_ decision: PolicyDecision) -> String {

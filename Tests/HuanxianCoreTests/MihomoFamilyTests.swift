@@ -176,7 +176,7 @@ final class MihomoFamilyTests: XCTestCase {
         XCTAssertTrue(native.applied.isEmpty)
         let blocked = engine.switchLine("swiftgate", source: SwitchOrigin.menu, reason: nil)
         XCTAssertFalse(blocked.ok)
-        XCTAssertTrue(blocked.message.contains("客户端未连接"))
+        XCTAssertTrue(blocked.message.contains("没有发现对应进程"))
         XCTAssertTrue(native.applied.isEmpty)
         XCTAssertFalse(engine.logsText().contains("fixture-marker"))
         XCTAssertEqual(engine.selectMihomoNode(clientID: "swiftgate", group: "GLOBAL", node: "香港 01"), "没有控制器，按整个客户端检测")

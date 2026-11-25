@@ -170,21 +170,21 @@ public enum MihomoFamily {
         probes: [Int: PortRole] = [:]
     ) -> [MihomoEndpoint] {
         var found: [MihomoEndpoint] = []
-        var seen: Set<String> = []
-        for record in records {
-            guard let kind = identity(record), !seen.contains(kind.id) else { continue }
-            seen.insert(kind.id)
-            let launch = parseLaunch(record.command)
+        for group in groups(records) {
+            let kind = group.kind
+            let pids = ownedPids(root: group.records, all: records, clientID: kind.id)
+            let primary = group.records.max { listenCount($0, tcp: tcp) < listenCount($1, tcp: tcp) } ?? group.records[0]
+            let launch = parseLaunch(primary.command)
             let configText = configText(launch: launch, configs: configs)
             let fields = configText.flatMap { MihomoConfigText.runtimeFields(in: $0) } ?? MihomoConfigText.Runtime()
             let secret = firstNonEmpty(launch.secret, fields.secret)
             let controller = firstNonEmpty(launch.extCtl, fields.controller)
             let socket = firstNonEmpty(launch.extUnix, fields.controllerUnix)
             let knownController = port(from: controller)
-            let listenPorts = tcp.filter { $0.pid == record.pid && $0.port > 0 }.map(\.port)
+            let listenPorts = tcp.filter { pids.contains($0.pid) && $0.port > 0 }.map(\.port)
             let preferred = fields.mixedPort > 0 ? fields.mixedPort : fields.httpPort
             let layout = ListenerLayout.split(listening: listenPorts, probes: probes, preferredMixed: preferred, knownController: knownController)
-            let sockets = unix.filter { $0.pid == record.pid }.map(\.path)
+            let sockets = unix.filter { pids.contains($0.pid) }.map(\.path)
             let socketPath = socket.isEmpty ? (sockets.first ?? "") : socket
             let controllerPort = layout.controller
             let mixed = layout.mixed
@@ -200,7 +200,7 @@ public enum MihomoFamily {
                 clientID: kind.id,
                 label: kind.label,
                 bundleID: kind.bundle,
-                pid: record.pid,
+                pid: primary.pid,
                 running: true,
                 mixedPort: mixed,
                 controllerPort: controllerPort,
@@ -212,6 +212,46 @@ public enum MihomoFamily {
             ))
         }
         return found
+    }
+
+    private struct Group {
+        var kind: (id: String, label: String, bundle: String)
+        var records: [ProcessRecord]
+    }
+
+    /// Records with the same client are one endpoint. A parent app with no sockets must not hide its core child.
+    private static func groups(_ records: [ProcessRecord]) -> [Group] {
+        var order: [String] = []
+        var grouped: [String: Group] = [:]
+        for record in records {
+            guard let kind = identity(record) else { continue }
+            if grouped[kind.id] == nil {
+                order.append(kind.id)
+                grouped[kind.id] = Group(kind: kind, records: [record])
+            } else {
+                grouped[kind.id]?.records.append(record)
+            }
+        }
+        return order.compactMap { grouped[$0] }
+    }
+
+    /// Include child processes that are not already claimed by another client.
+    private static func ownedPids(root: [ProcessRecord], all: [ProcessRecord], clientID: String) -> Set<Int> {
+        var pids = Set(root.map(\.pid).filter { $0 > 0 })
+        var changed = true
+        while changed {
+            changed = false
+            for record in all where record.pid > 0 && record.ppid > 0 && pids.contains(record.ppid) && !pids.contains(record.pid) {
+                if let other = identity(record), other.id != clientID { continue }
+                pids.insert(record.pid)
+                changed = true
+            }
+        }
+        return pids
+    }
+
+    private static func listenCount(_ record: ProcessRecord, tcp: [PortListener]) -> Int {
+        tcp.filter { $0.pid == record.pid && $0.port > 0 }.count
     }
 
     public static func parseLaunch(_ command: String) -> (dir: String, file: String, extCtl: String, extUnix: String, secret: String) {

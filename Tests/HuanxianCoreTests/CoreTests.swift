@@ -394,9 +394,18 @@ final class RunnerTests: XCTestCase {
 
     func testDefaultInitHonorsForbidEnvironment() {
         setenv("HUANXIAN_FORBID_SWITCH", "1", 1)
+        setenv("HUANXIAN_TEST_HARNESS", "1", 1)
+        defer {
+            unsetenv("HUANXIAN_FORBID_SWITCH")
+            unsetenv("HUANXIAN_TEST_HARNESS")
+        }
         let runner = ProcessCtlRunner()
         let result = runner.run(["switch", "shadowrocket"])
         XCTAssertEqual(result.code, 126)
         XCTAssertFalse(result.stdout.contains("switch"))
+        let installed = AppEnvironment.runtime(["HUANXIAN_FORBID_SWITCH": "1"])
+        XCTAssertNil(installed["HUANXIAN_FORBID_SWITCH"])
+        let harness = AppEnvironment.runtime(["HUANXIAN_FORBID_SWITCH": "1", "HUANXIAN_TEST_HARNESS": "1"])
+        XCTAssertEqual(harness["HUANXIAN_FORBID_SWITCH"], "1")
     }
 }

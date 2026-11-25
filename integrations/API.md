@@ -91,6 +91,8 @@ Authorization: Bearer <令牌>
 {"ok": true, "message": "已切换到小火箭", "log": {"source": "cli", "sourceLabel": "外部·命令行"}}
 ```
 
+`setProxy` 退出码 0 还不够。读回的系统代理如果仍是旧端口，`ok` 为 false，原来的代理会尽量保持。退出其它客户端超时是 `error` 为 `partial`：代理可能已经指向新端口，但没有强行结束旧进程，也不算完全成功。
+
 拒绝时 `ok` 为 false。`error` 取值：
 
 | error | 含义 |
@@ -100,7 +102,8 @@ Authorization: Bearer <令牌>
 | `already_active` | 已经在用这条 |
 | `cooldown` | 冷却中，`retryAfterSeconds` 是剩余秒数 |
 | `target_down` | 有一份新鲜测速，而且不可达 |
-| `script_failed` | 脚本已执行但失败。`message` 和日志里有脚本输出 |
+| `script_failed` | 没有发现可用端口，或系统代理读回不一致。`message` 写明原因。系统代理未改，或已尝试恢复 |
+| `partial` | 代理已指向目标端口，但旧客户端退出超时。没有强行结束 |
 
 `client` 必须是 `clients.json` 里的 id。原生模式由换线设置系统代理到该线路端口；适配脚本仍调用 `activate`；vpn_ctl 兼容模式仍映射成 `vpn_ctl.sh switch <id>`。连续 3 次断或不可达的线路会被暂停，自动切换不会选它。`POST /v1/unpause`，正文 `{"client":"<id>"}`，可以手动取消暂停。手动切换也会清掉这一条的暂停。
 

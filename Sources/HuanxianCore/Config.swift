@@ -1,5 +1,16 @@
 import Foundation
 
+public enum AppEnvironment {
+    /// The installed app ignores a leaked forbid flag. Tests opt in with HUANXIAN_TEST_HARNESS.
+    public static func runtime(_ env: [String: String]) -> [String: String] {
+        var copy = env
+        if copy["HUANXIAN_TEST_HARNESS"] != "1" {
+            copy.removeValue(forKey: "HUANXIAN_FORBID_SWITCH")
+        }
+        return copy
+    }
+}
+
 public struct AppPaths: Equatable {
     public var root: URL
 
