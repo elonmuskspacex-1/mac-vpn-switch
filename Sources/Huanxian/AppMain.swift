@@ -89,7 +89,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         selectionController.onMeasure = { [weak self] in self?.measureDelays() }
         selectionController.onClose = { [weak self] in self?.stopDelaySweep() }
-        windowController.onPickLine = { [weak self] in self?.showSelection() }
+        windowController.onPickLine = { [weak self] in self?.showWindow() }
+        windowController.onSelectNode = { [weak self] id, group, name in
+            _ = self?.engine.selectMihomoNode(clientID: id, group: group, node: name)
+            self?.render()
+        }
         showWindow()
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
@@ -288,9 +292,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let open = NSMenuItem(title: "打开主窗口", action: #selector(showWindow), keyEquivalent: "o")
         open.target = self
         menu.addItem(open)
-        let pick = NSMenuItem(title: "选择线路", action: #selector(showSelection), keyEquivalent: "")
-        pick.target = self
-        menu.addItem(pick)
         let accounts = NSMenuItem(title: "账号与订阅", action: #selector(showAccounts), keyEquivalent: "")
         accounts.target = self
         menu.addItem(accounts)
@@ -477,9 +478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func showSelection() {
-        paintPicker(measuring: false, done: 0, total: 0)
-        selectionController.show(near: statusItem.button)
-        measureDelays()
+        showWindow()
     }
 
     private func stopDelaySweep() {

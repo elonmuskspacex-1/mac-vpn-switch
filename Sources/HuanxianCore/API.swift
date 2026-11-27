@@ -25,6 +25,9 @@ public struct LineStatus: Codable, Equatable {
     public var tunOn: Bool
     public var tunDetail: String
     public var runState: String
+    /// One line per checked site: name, up or down, HTTP status, latency. Empty until a check is stored.
+    public var siteBrief: String
+    public var nodes: [LineNodeChoice]
 
     public init(
         id: String,
@@ -50,7 +53,9 @@ public struct LineStatus: Codable, Equatable {
         pauseReason: String = "",
         tunOn: Bool = false,
         tunDetail: String = "",
-        runState: String = ""
+        runState: String = "",
+        siteBrief: String = "",
+        nodes: [LineNodeChoice] = []
     ) {
         self.id = id
         self.label = label
@@ -76,6 +81,18 @@ public struct LineStatus: Codable, Equatable {
         self.tunOn = tunOn
         self.tunDetail = tunDetail
         self.runState = runState
+        self.siteBrief = siteBrief
+        self.nodes = nodes
+    }
+}
+
+public struct LineNodeChoice: Codable, Equatable {
+    public var group: String
+    public var name: String
+
+    public init(group: String, name: String) {
+        self.group = group
+        self.name = name
     }
 }
 

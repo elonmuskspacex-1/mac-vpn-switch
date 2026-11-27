@@ -4,6 +4,17 @@ import HuanxianCore
 #if canImport(AppKit)
 import AppKit
 
+final class NodePick: NSObject {
+    let clientID: String
+    let group: String
+    let name: String
+    init(clientID: String, group: String, name: String) {
+        self.clientID = clientID
+        self.group = group
+        self.name = name
+    }
+}
+
 final class MainWindowController: NSObject, NSWindowDelegate {
     let window: NSWindow
     var onSpeedtest: () -> Void = {}
@@ -11,6 +22,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     var onSwitch: (String) -> Void = { _ in }
     var onUnpause: (String) -> Void = { _ in }
     var onPickLine: () -> Void = {}
+    var onSelectNode: (String, String, String) -> Void = { _, _, _ in }
     var onAuto: (Bool) -> Void = { _ in }
     var onAutoTun: (Bool) -> Void = { _ in }
     var onAutoManage: (Bool) -> Void = { _ in }
@@ -545,13 +557,42 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             button.widthAnchor.constraint(equalToConstant: CGFloat(item.width)).isActive = true
             controls.append(button)
         }
+        if !line.nodes.isEmpty {
+            let popup = NSPopUpButton()
+            popup.addItem(withTitle: "节点")
+            for node in line.nodes {
+                let item = NSMenuItem(title: "\(node.name) · \(node.group)", action: nil, keyEquivalent: "")
+                item.representedObject = NodePick(clientID: line.id, group: node.group, name: node.name)
+                popup.menu?.addItem(item)
+            }
+            popup.target = self
+            popup.action = #selector(pickNode(_:))
+            popup.controlSize = .small
+            popup.font = .systemFont(ofSize: 11)
+            controls.append(popup)
+        }
         let stack = NSStackView(views: controls)
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = CGFloat(HomeColumn.gap)
         stack.detachesHiddenViews = false
         stack.toolTip = line.tooltip.isEmpty ? nil : line.tooltip
-        guard line.highlighted else { return stack }
+        var column: [NSView] = [stack]
+        if !line.siteBrief.isEmpty {
+            let sites = NSTextField(wrappingLabelWithString: line.siteBrief)
+            sites.font = .systemFont(ofSize: 11)
+            sites.textColor = .secondaryLabelColor
+            sites.preferredMaxLayoutWidth = CGFloat(HomeColumn.windowWidth - 48)
+            column.append(sites)
+        }
+        let body = column.count == 1 ? stack : {
+            let vertical = NSStackView(views: column)
+            vertical.orientation = .vertical
+            vertical.alignment = .leading
+            vertical.spacing = 2
+            return vertical
+        }()
+        guard line.highlighted else { return body }
         let highlight = NSBox()
         highlight.boxType = .custom
         highlight.cornerRadius = 6
@@ -559,14 +600,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         highlight.fillColor = NSColor.controlAccentColor.withAlphaComponent(0.16)
         highlight.contentViewMargins = NSSize(width: 4, height: 2)
         highlight.translatesAutoresizingMaskIntoConstraints = false
-        if let body = highlight.contentView {
-            stack.translatesAutoresizingMaskIntoConstraints = false
-            body.addSubview(stack)
+        if let content = highlight.contentView {
+            body.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(body)
             NSLayoutConstraint.activate([
-                stack.leadingAnchor.constraint(equalTo: body.leadingAnchor),
-                stack.trailingAnchor.constraint(equalTo: body.trailingAnchor),
-                stack.topAnchor.constraint(equalTo: body.topAnchor),
-                stack.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+                body.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+                body.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+                body.topAnchor.constraint(equalTo: content.topAnchor),
+                body.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             ])
         }
         return highlight
@@ -779,9 +820,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         )
     }
 
+    @objc private func pickNode(_ sender: NSPopUpButton) {
+        guard let pick = sender.selectedItem?.representedObject as? NodePick else { return }
+        onSelectNode(pick.clientID, pick.group, pick.name)
+        sender.selectItem(at: 0)
+    }
+
     @objc private func homeAction(_ sender: NSButton) {
         switch sender.title {
-        case "选择线路": onPickLine()
         case "测速": onSpeedtest()
         case "刷新": onRefresh()
         case "详细分析": openDetail()

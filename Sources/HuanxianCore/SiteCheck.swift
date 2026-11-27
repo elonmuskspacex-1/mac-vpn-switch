@@ -18,7 +18,7 @@ public struct SiteSample: Equatable {
 
     public var outcome: SiteOutcome {
         let up = status.map(CheckCatalog.isUp(status:)) ?? false
-        return SiteOutcome(id: target.id, group: target.group, up: up, latencyMs: up ? latencyMs : nil)
+        return SiteOutcome(id: target.id, group: target.group, up: up, latencyMs: up ? latencyMs : nil, status: status)
     }
 }
 

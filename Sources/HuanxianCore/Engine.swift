@@ -21,6 +21,8 @@ public final class Engine {
     private let linger: (TimeInterval) -> Void
     private let lock = NSLock()
     private let op = NSLock()
+    private let systemReadLock = NSLock()
+    private var systemReadBusy = false
 
     private var config: AppConfig
     private var clients: [ClientSpec]
@@ -118,6 +120,12 @@ public final class Engine {
         self.notified = state.notified
         self.pauses = state.pauses
         self.monitorLog = MonitorBoard.trim(JSONLFile.load(MonitorRecord.self, from: paths.monitor), now: clock())
+        if let data = try? Data(contentsOf: paths.scores),
+           let cards = try? JSONCoders.decoder().decode([Scorecard].self, from: data) {
+            for card in cards {
+                scoreHistory[card.key.storageID, default: []].append(card)
+            }
+        }
         for sample in probeLog {
             probes[sample.client] = sample
         }
@@ -185,7 +193,9 @@ public final class Engine {
     }
 
     public func tick() -> (AppSnapshot, [AppEvent]) {
-        op.lock()
+        guard op.try() else {
+            return (snapshot(), [])
+        }
         defer { op.unlock() }
         return refreshHoldingOp(auto: true)
     }
@@ -755,7 +765,7 @@ public final class Engine {
     private func detectAllHoldingOp() -> [AppEvent] {
         let rows = withLock { clients }
         let timeout = withLock { config.scriptTimeoutSeconds }
-        let system = native.readSystem()
+        let system = readSystemLimited()
         withLock {
             lastSystem = system
             lastTunOwner = TunSighting.owner(system: system)
@@ -1087,8 +1097,10 @@ public final class Engine {
                 known: spec != nil,
                 enabled: spec?.enabled ?? false
             ), !(listenerPort != nil && rejection.error == "already_active") {
-                let entry = rejection.error == "cooldown" || rejection.error == "target_down"
-                    ? appendLogUnlocked(
+                let shouldLog = source != .auto && (rejection.error == "cooldown" || rejection.error == "target_down")
+                let entry: SwitchLogEntry?
+                if shouldLog {
+                    entry = appendLogUnlocked(
                         source: source,
                         from: active,
                         to: client,
@@ -1097,7 +1109,9 @@ public final class Engine {
                         exitCode: -1,
                         output: ""
                     )
-                    : nil
+                } else {
+                    entry = nil
+                }
                 return (SwitchAttempt(
                     ok: false,
                     error: rejection.error,
@@ -1137,7 +1151,7 @@ public final class Engine {
             switched = scripts.run(scriptPath: spec.scriptPath, args: args, timeout: timeout)
         } else {
             let found = freshEndpoint(spec)
-            var endpoint = found.endpoint
+            let endpoint = found.endpoint
             var port = found.port
             if let listenerPort {
                 let pid = endpoint?.pid ?? 0
@@ -1436,6 +1450,58 @@ public final class Engine {
         ClientCatalog.label(for: id, in: clients)
     }
 
+    /// One system read at a time. A hung `lsof` or `sysctl` must not pile up timer threads or block status.
+    private func readSystemLimited() -> SystemView {
+        systemReadLock.lock()
+        if systemReadBusy {
+            systemReadLock.unlock()
+            return withLock { lastSystem }
+        }
+        systemReadBusy = true
+        systemReadLock.unlock()
+        let box = SystemReadBox()
+        DispatchQueue.global(qos: .utility).async {
+            box.finish(self.native.readSystem())
+        }
+        if box.wait(seconds: 8), let view = box.view {
+            systemReadLock.lock()
+            systemReadBusy = false
+            systemReadLock.unlock()
+            return view
+        }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            _ = box.wait(seconds: 120)
+            self?.systemReadLock.lock()
+            self?.systemReadBusy = false
+            self?.systemReadLock.unlock()
+        }
+        return withLock { lastSystem }
+    }
+
+    private func liveProtocol(_ spec: ClientSpec, port: Int, system: SystemView) -> ProxyProtocol {
+        if system.socksEnabled && system.socksPort == port { return .socks }
+        if (system.httpEnabled && system.httpPort == port) || (system.httpsEnabled && system.httpsPort == port) {
+            return .http
+        }
+        return spec.proxyProtocol
+    }
+
+    private func siteBrief(_ card: Scorecard?) -> String {
+        guard let card else { return "" }
+        return card.sites.map { site in
+            let mark = site.up ? "通" : "不通"
+            let code = site.status.map { "HTTP \($0)" } ?? "无响应"
+            let delay = site.latencyMs.map { " \($0) ms" } ?? ""
+            return "\(site.id) \(mark) \(code)\(delay)"
+        }.joined(separator: "；")
+    }
+
+    private func saveScoresUnlocked() {
+        let cards = latestCardsUnlocked()
+        guard let data = try? JSONCoders.encoder().encode(cards) else { return }
+        FileStore.write(data, to: paths.scores, mode: 0o600)
+    }
+
     private func discoveredRunState(_ line: ClientSpec) -> String {
         var text = ClientManage.presence(clientID: line.id, system: lastSystem).text
         if line.proxyPort == 0, let mixed = endpoints.first(where: { $0.clientID == line.id })?.mixedPort, mixed > 0 {
@@ -1458,10 +1524,18 @@ public final class Engine {
             } else {
                 scriptError = observation?.error ?? ""
             }
+            let discovered = endpoints.first { $0.clientID == line.id }?.mixedPort ?? 0
+            let shownPort = discovered > 0 ? discovered : line.proxyPort
+            var running = observation?.running
+            if discovered > 0 { running = true }
+            let picture = controllerPictures[line.id]
+            let nodes = (picture?.listedNodes ?? []).filter(\.selectable).prefix(12).map {
+                LineNodeChoice(group: $0.group, name: $0.name)
+            }
             return LineStatus(
                 id: line.id,
                 label: line.label,
-                port: line.proxyPort,
+                port: shownPort,
                 apiPort: line.apiPort,
                 active: line.id == liveID && !liveID.isEmpty,
                 latencyMs: sample?.latencyMs,
@@ -1472,7 +1546,7 @@ public final class Engine {
                 order: line.order,
                 mode: line.mode.rawValue,
                 scriptPath: line.scriptPath,
-                running: observation?.running,
+                running: running,
                 scriptOK: observation?.ok ?? true,
                 scriptError: scriptError,
                 score: card?.score,
@@ -1482,7 +1556,9 @@ public final class Engine {
                 pauseReason: pauses[line.id]?.banner ?? "",
                 tunOn: lastTunOwner?.clientID == line.id,
                 tunDetail: tunNotes[line.id] ?? (lastTunOwner?.clientID == line.id ? (lastTunOwner?.detail ?? "") : ""),
-                runState: discoveredRunState(line)
+                runState: discoveredRunState(line),
+                siteBrief: siteBrief(card),
+                nodes: nodes
             )
         }
         let synthetic = ["HEALTHY": summary.healthy ? "1" : "0"]
@@ -1671,11 +1747,13 @@ public final class Engine {
         )
         withLock { localNetworkUp = local.outcome.up }
         var jobs: [(ClientSpec, CheckTarget)] = []
+        let systemNow = withLock { lastSystem }
         for client in enabled {
             var spec = client
             if let endpoint = withLock({ endpoints.first { $0.clientID == client.id } }), endpoint.mixedPort > 0 {
                 spec.proxyPort = endpoint.mixedPort
             }
+            spec.proxyProtocol = liveProtocol(spec, port: spec.proxyPort, system: systemNow)
             guard (1...65535).contains(spec.proxyPort) else { continue }
             let last = withLock { lastSiteCheck[client.id] }
             let pause = withLock { pauses[client.id] ?? LinePause() }
@@ -1721,18 +1799,28 @@ public final class Engine {
                     sites: entry.1,
                     at: now
                 )
+                let live = id == currentID && observations[id]?.isCurrent == true && observations[id]?.healthy != false
+                let transportOnly = entry.1.allSatisfy { !$0.up && $0.status == nil }
+                if live && transportOnly && card.score < 60 {
+                    lastSiteCheck[id] = now
+                    continue
+                }
                 var history = scoreHistory[id] ?? []
                 history.append(card)
                 if history.count > 12 { history.removeFirst(history.count - 12) }
                 scoreHistory[id] = history
                 lastSiteCheck[id] = now
-                pauses[id] = PausePolicy.record(
-                    failed: card.score < 60,
-                    reason: card.score < 60 ? "评分 \(card.score)" : "",
-                    state: pauses[id] ?? LinePause(),
-                    now: now
-                )
+                let ownsProxy = id == currentID && observations[id]?.isCurrent == true
+                if !(card.score < 60 && ownsProxy) {
+                    pauses[id] = PausePolicy.record(
+                        failed: card.score < 60,
+                        reason: card.score < 60 ? "评分 \(card.score)" : "",
+                        state: pauses[id] ?? LinePause(),
+                        now: now
+                    )
+                }
             }
+            saveScoresUnlocked()
             let pausedBefore = Set(pauses.filter { $0.value.paused && !$0.value.manual }.map(\.key))
             for client in enabled where grouped[client.id] == nil {
                 let pause = pauses[client.id] ?? LinePause()
@@ -1749,12 +1837,15 @@ public final class Engine {
                     continue
                 }
                 if let observation = observations[client.id], Self.hardFailure(observation) {
-                    pauses[client.id] = PausePolicy.record(
-                        failed: true,
-                        reason: observation.error ?? "客户端未连接",
-                        state: pause,
-                        now: now
-                    )
+                    let live = observation.isCurrent && observation.healthy != false
+                    if !live {
+                        pauses[client.id] = PausePolicy.record(
+                            failed: true,
+                            reason: observation.error ?? "客户端未连接",
+                            state: pause,
+                            now: now
+                        )
+                    }
                 }
             }
             saveStateUnlocked()
@@ -2055,6 +2146,32 @@ public final class Engine {
 }
 
 private let probeQueue = DispatchQueue(label: "huanxian.probe", attributes: .concurrent)
+
+private final class SystemReadBox {
+    private let lock = NSLock()
+    private let semaphore = DispatchSemaphore(value: 0)
+    private var stored: SystemView?
+    private var signaled = false
+
+    func finish(_ view: SystemView) {
+        lock.lock()
+        stored = view
+        let first = !signaled
+        signaled = true
+        lock.unlock()
+        if first { semaphore.signal() }
+    }
+
+    var view: SystemView? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+
+    func wait(seconds: TimeInterval) -> Bool {
+        semaphore.wait(timeout: .now() + seconds) == .success
+    }
+}
 
 private final class ProbeBag {
     private let lock = NSLock()

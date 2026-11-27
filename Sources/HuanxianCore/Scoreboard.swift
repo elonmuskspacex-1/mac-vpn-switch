@@ -51,12 +51,14 @@ public struct SiteOutcome: Codable, Equatable {
     public var group: SiteGroup
     public var up: Bool
     public var latencyMs: Int?
+    public var status: Int?
 
-    public init(id: String, group: SiteGroup, up: Bool, latencyMs: Int?) {
+    public init(id: String, group: SiteGroup, up: Bool, latencyMs: Int?, status: Int? = nil) {
         self.id = id
         self.group = group
         self.up = up
         self.latencyMs = latencyMs
+        self.status = status
     }
 }
 

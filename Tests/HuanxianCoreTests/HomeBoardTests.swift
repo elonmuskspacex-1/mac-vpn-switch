@@ -4,7 +4,8 @@ import XCTest
 final class HomeBoardTests: XCTestCase {
     func testHomePageKeepsAnalysisAndLogsOffTheMainSurface() {
         let page = HomeBoard.page(snapshot: sampleSnapshot(), report: sampleReport(label: "小火箭"))
-        XCTAssertEqual(page.actions, ["选择线路", "测速", "刷新", "详细分析", "网址检测"])
+        XCTAssertEqual(page.actions, ["测速", "刷新", "详细分析", "网址检测"])
+        XCTAssertFalse(page.actions.contains("选择线路"))
         XCTAssertEqual(page.toggles, ["自动换线", "自动 TUN", "自动管理客户端"])
         XCTAssertEqual(page.settingsTitle, "设置")
         XCTAssertFalse(page.includesAnalysisBody)
@@ -26,7 +27,8 @@ final class HomeBoardTests: XCTestCase {
         let detail = HomeBoard.detail(snapshot: snapshot, report: report)
         XCTAssertEqual(detail.title, "详细分析")
         XCTAssertEqual(detail.recommendation, page.status.recommendation)
-        XCTAssertEqual(detail.recommendation, "建议切到 mihomo。mihomo 可用率 90%，中位延迟 40 ms，抖动 无，作为首选。")
+        XCTAssertEqual(detail.recommendation, "当前 小火箭 延迟 30 ms。")
+        XCTAssertFalse(detail.recommendation.contains("建议切到"))
         XCTAssertEqual(detail.body, AnalysisText.render(report))
         XCTAssertTrue(detail.body.contains("首选：mihomo"))
         XCTAssertFalse(page.status.recommendation.contains("本机规则，不联网"))
@@ -37,8 +39,8 @@ final class HomeBoardTests: XCTestCase {
         snapshot.activeLabel = "小火箭"
         snapshot.lines[0].active = true
         let text = HomeBoard.sentence(snapshot: snapshot, report: sampleReport(label: "小火箭"))
-        XCTAssertTrue(text.hasPrefix("当前 小火箭 就是分析首选。"))
-        XCTAssertTrue(text.contains("中位延迟 30 ms"))
+        XCTAssertEqual(text, "当前 小火箭 延迟 30 ms。")
+        XCTAssertFalse(text.contains("建议切到"))
     }
 
     func testScoreAndLatencyAreUsedOnlyWhenAnalysisHasNoPick() {
@@ -49,21 +51,14 @@ final class HomeBoardTests: XCTestCase {
         snapshot.lines[2].score = 80
         snapshot.lines[2].order = 0
         snapshot.lines[1].order = 2
-        XCTAssertEqual(HomeBoard.sentence(snapshot: snapshot, report: report), "建议切到 极连云，评分 80 分。")
-        snapshot.lines[1].score = nil
-        snapshot.lines[2].score = nil
-        snapshot.lines[1].reachable = true
-        snapshot.lines[1].latencyMs = 20
-        snapshot.lines[0].reachable = true
-        snapshot.lines[0].latencyMs = 20
-        snapshot.lines[0].order = 1
-        snapshot.lines[1].order = 0
-        XCTAssertEqual(HomeBoard.sentence(snapshot: snapshot, report: report), "建议切到 mihomo，延迟 20 ms。")
+        XCTAssertEqual(HomeBoard.sentence(snapshot: snapshot, report: report), "当前 小火箭 延迟 30 ms。")
+        XCTAssertFalse(HomeBoard.sentence(snapshot: snapshot, report: report).contains("建议切到"))
+        snapshot.lines[0].score = 70
+        XCTAssertEqual(HomeBoard.sentence(snapshot: snapshot, report: report), "当前 小火箭 70 分。")
+        snapshot.lines[0].score = nil
         snapshot.lines[0].latencyMs = nil
         snapshot.lines[0].reachable = nil
-        snapshot.lines[1].latencyMs = nil
-        snapshot.lines[1].reachable = nil
-        XCTAssertEqual(HomeBoard.sentence(snapshot: snapshot, report: report), "还没有足够的测速记录。")
+        XCTAssertEqual(HomeBoard.sentence(snapshot: snapshot, report: report), "当前 小火箭。")
     }
 
     func testLineRowsShareColumnWidthsAndButtonOrder() {

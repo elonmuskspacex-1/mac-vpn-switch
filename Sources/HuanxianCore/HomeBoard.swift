@@ -27,7 +27,7 @@ public enum HomeColumn {
         + button * HomeButtonKind.allCases.count
         + gap * (HomeButtonKind.allCases.count + 2)
     public static let columnTitles = ["名称", "状态", "当前"]
-    public static let homeActions = ["选择线路", "测速", "刷新", "详细分析", "网址检测"]
+    public static let homeActions = ["测速", "刷新", "详细分析", "网址检测"]
     public static let homeToggles = ["自动换线", "自动 TUN", "自动管理客户端"]
     public static let settingsTitle = "设置"
     public static let accentActions = ["测速", "详细分析"]
@@ -115,6 +115,8 @@ public struct HomeLineRow: Equatable {
     public var highlighted: Bool
     public var buttons: [HomeButton]
     public var tooltip: String
+    public var siteBrief: String
+    public var nodes: [LineNodeChoice]
 }
 
 public struct HomeStatus: Equatable {
@@ -185,39 +187,23 @@ public enum HomeBoard {
         )
     }
 
+    /// The status line describes the line that is in use. A higher score elsewhere is not a suggestion.
     public static func sentence(snapshot: AppSnapshot, report: AnalysisReport) -> String {
-        if let label = report.recommendedLabel, !label.isEmpty {
-            let reason = report.reasons.first { $0.hasPrefix(label) && $0.contains("作为首选") }
-            if snapshot.activeLabel == label {
-                if let reason { return "当前 \(label) 就是分析首选。\(reason)" }
-                return "当前 \(label) 就是分析首选。"
+        _ = report
+        let current = snapshot.lines.first { $0.active } ?? snapshot.lines.first { $0.label == snapshot.activeLabel && !snapshot.activeLabel.isEmpty }
+        if let current {
+            if let score = current.score {
+                return "当前 \(current.label) \(score) 分。"
             }
-            if let reason { return "建议切到 \(label)。\(reason)" }
-            return "建议切到 \(label)。"
-        }
-        let ranked = snapshot.lines.filter { $0.enabled && !$0.paused }
-        let byScore = ranked.filter { $0.score != nil }.sorted { left, right in
-            if left.score != right.score { return (left.score ?? 0) > (right.score ?? 0) }
-            return left.order < right.order
-        }
-        if let best = byScore.first, let score = best.score {
-            if best.active || best.label == snapshot.activeLabel {
-                return "当前 \(best.label) 评分最高，\(score) 分。"
+            if current.reachable == true, let milliseconds = current.latencyMs {
+                return "当前 \(current.label) 延迟 \(milliseconds) ms。"
             }
-            return "建议切到 \(best.label)，评分 \(score) 分。"
+            return "当前 \(current.label)。"
         }
-        let byDelay = ranked.filter { $0.reachable == true && $0.latencyMs != nil }.sorted { left, right in
-            if left.latencyMs != right.latencyMs { return (left.latencyMs ?? 0) < (right.latencyMs ?? 0) }
-            return left.order < right.order
+        if snapshot.activeLabel.isEmpty || snapshot.activeLabel == "未知" {
+            return "还没有当前线路。"
         }
-        if let best = byDelay.first, let milliseconds = best.latencyMs {
-            if best.active || best.label == snapshot.activeLabel {
-                return "当前 \(best.label) 延迟最低，\(milliseconds) ms。"
-            }
-            return "建议切到 \(best.label)，延迟 \(milliseconds) ms。"
-        }
-        if let reason = report.reasons.first, !reason.isEmpty { return reason }
-        return "还没有足够的测速记录。"
+        return "当前 \(snapshot.activeLabel)。"
     }
 
     /// Flipped list: the first row starts at the top. The stack is not stretched to the bottom of the scroll area.
@@ -290,6 +276,7 @@ public enum HomeBoard {
         if !line.scriptError.isEmpty { notes.append(line.scriptError) }
         if line.tunOn { notes.append("TUN 开") }
         if !line.tunDetail.isEmpty { notes.append(line.tunDetail) }
+        if !line.siteBrief.isEmpty { notes.append(line.siteBrief) }
         let buttons = HomeButtonKind.allCases.map { kind -> HomeButton in
             let visible = kind != .unpause || line.paused
             let enabled: Bool
@@ -321,7 +308,9 @@ public enum HomeBoard {
             tone: metricTone(line),
             highlighted: line.active,
             buttons: buttons,
-            tooltip: notes.joined(separator: "\n")
+            tooltip: notes.joined(separator: "\n"),
+            siteBrief: line.siteBrief,
+            nodes: line.nodes
         )
     }
 }
