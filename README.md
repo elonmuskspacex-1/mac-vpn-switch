@@ -29,7 +29,7 @@ make install
 open ~/Applications/换线.app
 ```
 
-`make install` 只把 App 装到 `~/Applications/换线.app`。它不写 `~/.hermes`，不覆盖 `~/Library/Application Support/换线/` 里已有的 `clients.json` 和适配脚本，也不执行 `switch` 或 `activate`。
+`make install` 会覆盖 `~/Applications/换线.app`。已经装过时再执行一次就是更新，只换掉 App，不改 `~/Library/Application Support/换线/` 里的配置和脚本。从别的位置打开 `换线.app` 时，菜单里的「覆盖安装」做同一件事，然后打开安装后的那一份。已经从应用程序文件夹运行时，这项只说明已经装好，不会重写 App，也不动配置。它不写 `~/.hermes`，也不执行 `switch` 或 `activate`。
 
 菜单栏没有 Dock 图标（`LSUIElement`）。图标文案是「换线·通」或「换线·断」，切换过程中是「换线·切」。
 

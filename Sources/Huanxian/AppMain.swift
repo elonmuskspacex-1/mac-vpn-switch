@@ -330,6 +330,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         copyLogs.target = self
         menu.addItem(copyLogs)
         menu.addItem(.separator())
+        let install = NSMenuItem(title: "覆盖安装", action: #selector(overwriteInstall), keyEquivalent: "")
+        install.target = self
+        menu.addItem(install)
+        menu.addItem(.separator())
         let quit = NSMenuItem(title: "退出", action: #selector(quit), keyEquivalent: "q")
         quit.target = self
         menu.addItem(quit)
@@ -561,6 +565,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
+    }
+
+    @objc private func overwriteInstall() {
+        let home = NSHomeDirectory()
+        let outcome = AppInstall.replace(
+            source: Bundle.main.bundleURL,
+            destination: AppInstall.destination(home: home),
+            supportDirectory: AppPaths.production(home: home).root
+        )
+        statusItem.button?.title = outcome.ok ? "换线·已装" : "换线·装失败"
+        guard let relaunch = outcome.relaunch else { return }
+        NSWorkspace.shared.open(relaunch)
+        NSApp.terminate(nil)
     }
 
     @objc private func showWindow() {
