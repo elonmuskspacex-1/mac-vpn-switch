@@ -49,13 +49,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     var launchMessage = "开机自启默认关闭"
 
     private let detailWindow: NSWindow
+    private let lineDetailWindow: NSWindow
     private let settingsWindow: NSWindow
     private let urlPanel = URLCheckPanel()
-    private let lineValue = NSTextField(labelWithString: "未知")
-    private let healthValue = NSTextField(labelWithString: "断")
-    private let proxyValue = NSTextField(labelWithString: "未知")
-    private let adviceValue = NSTextField(labelWithString: "")
-    private let monitorValue = NSTextField(labelWithString: "")
     private let lineStack = NSStackView()
     private let autoBox = NSButton(checkboxWithTitle: "自动换线", target: nil, action: nil)
     private let autoTunBox = NSButton(checkboxWithTitle: "自动 TUN", target: nil, action: nil)
@@ -91,6 +87,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private var selectedIndex = 0
     private var updating = false
     private var busy = false
+    private var selectedLineID: String?
     private var lastSnapshot: AppSnapshot?
     private var lastReport = AnalysisReport(
         generatedAt: Date(timeIntervalSince1970: 0),
@@ -124,6 +121,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         )
         detailWindow.title = "详细分析"
         detailWindow.isReleasedWhenClosed = false
+        lineDetailWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 420),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        lineDetailWindow.title = "详细信息"
+        lineDetailWindow.isReleasedWhenClosed = false
         settingsWindow = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 640),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -198,6 +203,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         detailWindow.orderOut(nil)
+        lineDetailWindow.orderOut(nil)
         settingsWindow.orderOut(nil)
         urlPanel.window.orderOut(nil)
         sender.orderOut(nil)
@@ -211,14 +217,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         lastSnapshot = snap
         lastReport = report
         busy = snap.busy
-        let page = HomeBoard.page(snapshot: snap, report: report)
-        lineValue.stringValue = page.status.line
-        healthValue.stringValue = page.status.connectivity
-        healthValue.textColor = toneColor(page.status.connectivityTone)
-        proxyValue.stringValue = page.status.proxy
-        adviceValue.stringValue = page.status.recommendation
-        monitorValue.stringValue = monitorSummary
-        monitorValue.maximumNumberOfLines = 2
+        if selectedLineID == nil || !snap.lines.contains(where: { $0.id == selectedLineID }) {
+            selectedLineID = snap.lines.first { $0.active }?.id
+        }
+        let page = HomeBoard.page(snapshot: snap, report: report, selectedID: selectedLineID)
+        _ = monitorSummary
         showToggle(autoBox, on: snap.autoSwitch)
         showToggle(autoTunBox, on: snap.autoTun)
         showToggle(autoManageBox, on: snap.autoManage)
@@ -241,6 +244,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         rebuildLines(page)
         if detailWindow.isVisible {
             fillDetail(HomeBoard.detail(snapshot: snap, report: report))
+        }
+        if lineDetailWindow.isVisible, let id = selectedLineID, let sheet = HomeBoard.lineSheet(snapshot: snap, id: id) {
+            fillLineSheet(sheet)
         }
         if !editorDirty { loadDrafts(snap) }
     }
@@ -285,32 +291,6 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.contentView = content
         content.widthAnchor.constraint(equalToConstant: width).isActive = true
         content.heightAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(HomeWindow.minContentHeight)).isActive = true
-        let card = NSBox()
-        card.boxType = .custom
-        card.cornerRadius = 8
-        card.fillColor = .controlBackgroundColor
-        card.borderColor = .separatorColor
-        card.borderWidth = 1
-        card.translatesAutoresizingMaskIntoConstraints = false
-        let cardStack = NSStackView()
-        cardStack.orientation = .vertical
-        cardStack.alignment = .leading
-        cardStack.spacing = 6
-        cardStack.translatesAutoresizingMaskIntoConstraints = false
-        let cardBody = card.contentView ?? card
-        cardBody.addSubview(cardStack)
-        adviceValue.maximumNumberOfLines = 2
-        adviceValue.lineBreakMode = .byWordWrapping
-        adviceValue.preferredMaxLayoutWidth = CGFloat(HomeColumn.windowWidth - HomeColumn.inset * 2 - 96)
-        adviceValue.cell?.wraps = true
-        adviceValue.cell?.isScrollable = false
-        cardStack.addArrangedSubview(statusRow("当前线路", lineValue))
-        cardStack.addArrangedSubview(statusRow("是否连通", healthValue))
-        cardStack.addArrangedSubview(statusRow("系统代理", proxyValue))
-        cardStack.addArrangedSubview(statusRow("推荐", adviceValue))
-        monitorValue.lineBreakMode = .byWordWrapping
-        monitorValue.maximumNumberOfLines = 2
-        cardStack.addArrangedSubview(statusRow("监控", monitorValue))
         let actions = NSStackView()
         actions.orientation = .horizontal
         actions.spacing = CGFloat(HomeColumn.gap)
@@ -365,33 +345,26 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         footer.spacing = 12
         footer.alignment = .centerY
         footer.translatesAutoresizingMaskIntoConstraints = false
-        for view in [card, actions, header, listBox, footer] {
+        for view in [actions, header, listBox, footer] {
             content.addSubview(view)
         }
         let inset = CGFloat(HomeColumn.inset)
         NSLayoutConstraint.activate([
-            card.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: inset),
-            card.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -inset),
-            card.topAnchor.constraint(equalTo: content.topAnchor, constant: inset),
-            cardStack.leadingAnchor.constraint(equalTo: cardBody.leadingAnchor, constant: 12),
-            cardStack.trailingAnchor.constraint(equalTo: cardBody.trailingAnchor, constant: -12),
-            cardStack.topAnchor.constraint(equalTo: cardBody.topAnchor, constant: 10),
-            cardStack.bottomAnchor.constraint(equalTo: cardBody.bottomAnchor, constant: -10),
-            actions.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            actions.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            actions.topAnchor.constraint(equalTo: card.bottomAnchor, constant: 12),
-            header.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            header.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor),
+            actions.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: inset),
+            actions.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -inset),
+            actions.topAnchor.constraint(equalTo: content.topAnchor, constant: inset),
+            header.leadingAnchor.constraint(equalTo: actions.leadingAnchor),
+            header.trailingAnchor.constraint(lessThanOrEqualTo: actions.trailingAnchor),
             header.topAnchor.constraint(equalTo: actions.bottomAnchor, constant: 12),
-            listBox.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            listBox.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            listBox.leadingAnchor.constraint(equalTo: actions.leadingAnchor),
+            listBox.trailingAnchor.constraint(equalTo: actions.trailingAnchor),
             listBox.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
             scroller.leadingAnchor.constraint(equalTo: listBox.leadingAnchor, constant: CGFloat(HomeColumn.listPad)),
             scroller.trailingAnchor.constraint(equalTo: listBox.trailingAnchor, constant: -CGFloat(HomeColumn.listPad)),
             scroller.topAnchor.constraint(equalTo: listBox.topAnchor, constant: CGFloat(HomeColumn.listPad)),
             scroller.bottomAnchor.constraint(equalTo: listBox.bottomAnchor, constant: -CGFloat(HomeColumn.listPad)),
-            footer.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            footer.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            footer.leadingAnchor.constraint(equalTo: actions.leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo: actions.trailingAnchor),
             footer.topAnchor.constraint(equalTo: listBox.bottomAnchor, constant: 12),
             footer.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -inset),
             document.leadingAnchor.constraint(equalTo: scroller.contentView.leadingAnchor),
@@ -539,60 +512,42 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     private func lineRow(_ line: HomeLineRow) -> NSView {
-        let name = fixedField(line.name, width: line.nameWidth, bold: true)
-        let metric = fixedField(line.metric, width: line.metricWidth, bold: false)
-        metric.textColor = toneColor(line.tone)
-        let mark = fixedField(line.mark, width: line.markWidth, bold: false)
-        if line.highlighted { mark.textColor = .controlAccentColor }
-        var controls: [NSView] = [name, metric, mark]
-        for item in line.buttons {
-            let button = NSButton(title: item.title, target: self, action: action(for: item.title))
-            button.bezelStyle = .rounded
-            button.controlSize = .small
-            button.font = .systemFont(ofSize: 12)
-            button.identifier = NSUserInterfaceItemIdentifier(item.identifier)
-            button.isEnabled = item.enabled
-            button.isHidden = !item.visible
-            button.translatesAutoresizingMaskIntoConstraints = false
-            button.widthAnchor.constraint(equalToConstant: CGFloat(item.width)).isActive = true
-            controls.append(button)
-        }
-        if !line.nodes.isEmpty {
-            let popup = NSPopUpButton()
-            popup.addItem(withTitle: "节点")
-            for node in line.nodes {
-                let item = NSMenuItem(title: "\(node.name) · \(node.group)", action: nil, keyEquivalent: "")
-                item.representedObject = NodePick(clientID: line.id, group: node.group, name: node.name)
-                popup.menu?.addItem(item)
-            }
-            popup.target = self
-            popup.action = #selector(pickNode(_:))
-            popup.controlSize = .small
-            popup.font = .systemFont(ofSize: 11)
-            controls.append(popup)
+        let source = rowLabel(line.source, width: HomeColumn.source, bold: true, id: line.id)
+        let name = rowLabel(line.name, width: HomeColumn.name, bold: false, id: line.id)
+        let latency = rowLabel(line.latency, width: HomeColumn.latency, bold: false, id: line.id)
+        latency.textColor = toneColor(line.tone)
+        let speed = rowLabel(line.speed, width: HomeColumn.speed, bold: false, id: line.id)
+        let detail = NSButton(title: line.detailTitle, target: self, action: #selector(openLineDetail(_:)))
+        detail.bezelStyle = .rounded
+        detail.controlSize = .small
+        detail.font = .systemFont(ofSize: 12)
+        detail.identifier = NSUserInterfaceItemIdentifier("detail:\(line.id)")
+        detail.translatesAutoresizingMaskIntoConstraints = false
+        detail.widthAnchor.constraint(equalToConstant: CGFloat(HomeColumn.detail)).isActive = true
+        var controls: [NSView] = [source, name, latency, speed, detail]
+        if line.showsLifeControls {
+            let power = NSButton(title: line.powerTitle, target: self, action: #selector(lifePressed(_:)))
+            power.bezelStyle = .rounded
+            power.controlSize = .small
+            power.font = .systemFont(ofSize: 12)
+            let powerAction = line.powerTitle == "退出" ? "quit" : "start"
+            power.identifier = NSUserInterfaceItemIdentifier("\(powerAction):\(line.id)")
+            power.isEnabled = line.powerEnabled
+            power.translatesAutoresizingMaskIntoConstraints = false
+            power.widthAnchor.constraint(equalToConstant: CGFloat(HomeColumn.power)).isActive = true
+            let tun = NSButton(checkboxWithTitle: "TUN", target: nil, action: nil)
+            tun.identifier = NSUserInterfaceItemIdentifier(line.id)
+            tun.state = line.tunOn ? .on : .off
+            tun.target = self
+            tun.action = #selector(tunToggle(_:))
+            tun.isEnabled = line.powerEnabled
+            controls.append(contentsOf: [power, tun])
         }
         let stack = NSStackView(views: controls)
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = CGFloat(HomeColumn.gap)
-        stack.detachesHiddenViews = false
-        stack.toolTip = line.tooltip.isEmpty ? nil : line.tooltip
-        var column: [NSView] = [stack]
-        if !line.siteBrief.isEmpty {
-            let sites = NSTextField(wrappingLabelWithString: line.siteBrief)
-            sites.font = .systemFont(ofSize: 11)
-            sites.textColor = .secondaryLabelColor
-            sites.preferredMaxLayoutWidth = CGFloat(HomeColumn.windowWidth - 48)
-            column.append(sites)
-        }
-        let body = column.count == 1 ? stack : {
-            let vertical = NSStackView(views: column)
-            vertical.orientation = .vertical
-            vertical.alignment = .leading
-            vertical.spacing = 2
-            return vertical
-        }()
-        guard line.highlighted else { return body }
+        guard line.highlighted else { return stack }
         let highlight = NSBox()
         highlight.boxType = .custom
         highlight.cornerRadius = 6
@@ -601,32 +556,35 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         highlight.contentViewMargins = NSSize(width: 4, height: 2)
         highlight.translatesAutoresizingMaskIntoConstraints = false
         if let content = highlight.contentView {
-            body.translatesAutoresizingMaskIntoConstraints = false
-            content.addSubview(body)
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(stack)
             NSLayoutConstraint.activate([
-                body.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-                body.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-                body.topAnchor.constraint(equalTo: content.topAnchor),
-                body.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+                stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+                stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+                stack.topAnchor.constraint(equalTo: content.topAnchor),
+                stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             ])
         }
         return highlight
     }
 
+    private func rowLabel(_ text: String, width: Int, bold: Bool, id: String) -> NSTextField {
+        let field = fixedField(text, width: width, bold: bold)
+        field.identifier = NSUserInterfaceItemIdentifier(id)
+        let click = NSClickGestureRecognizer(target: self, action: #selector(rowClicked(_:)))
+        field.addGestureRecognizer(click)
+        return field
+    }
+
     private func columnRow(titles: Bool, buttons: [HomeButton]) -> NSStackView {
         _ = buttons
-        let name = fixedField(titles ? HomeColumn.columnTitles[0] : "", width: HomeColumn.name, bold: false)
-        let metric = fixedField(titles ? HomeColumn.columnTitles[1] : "", width: HomeColumn.metric, bold: false)
-        let mark = fixedField(titles ? HomeColumn.columnTitles[2] : "", width: HomeColumn.mark, bold: false)
-        name.textColor = .secondaryLabelColor
-        metric.textColor = .secondaryLabelColor
-        mark.textColor = .secondaryLabelColor
-        var controls: [NSView] = [name, metric, mark]
-        for _ in HomeButtonKind.allCases {
-            let spacer = NSView()
-            spacer.translatesAutoresizingMaskIntoConstraints = false
-            spacer.widthAnchor.constraint(equalToConstant: CGFloat(HomeColumn.button)).isActive = true
-            controls.append(spacer)
+        let titlesText = HomeColumn.columnTitles
+        let widths = [HomeColumn.source, HomeColumn.name, HomeColumn.latency, HomeColumn.speed]
+        var controls: [NSView] = []
+        for index in 0..<titlesText.count {
+            let field = fixedField(titles ? titlesText[index] : "", width: widths[index], bold: false)
+            field.textColor = .secondaryLabelColor
+            controls.append(field)
         }
         let stack = NSStackView(views: controls)
         stack.orientation = .horizontal
@@ -634,6 +592,50 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         stack.detachesHiddenViews = false
         stack.translatesAutoresizingMaskIntoConstraints = false
         return stack
+    }
+
+    private func fillLineSheet(_ sheet: HomeLineSheet) {
+        let content = NSView()
+        lineDetailWindow.contentView = content
+        lineDetailWindow.title = sheet.title
+        let body = NSTextField(wrappingLabelWithString: sheet.body)
+        body.font = .systemFont(ofSize: 13)
+        body.preferredMaxLayoutWidth = 520
+        var controls: [NSView] = [body]
+        if !sheet.nodes.isEmpty {
+            let popup = NSPopUpButton()
+            popup.addItem(withTitle: "节点")
+            for node in sheet.nodes {
+                let item = NSMenuItem(title: "\(node.name) · \(node.group)", action: nil, keyEquivalent: "")
+                item.representedObject = NodePick(clientID: sheet.id, group: node.group, name: node.name)
+                popup.menu?.addItem(item)
+            }
+            popup.target = self
+            popup.action = #selector(pickNode(_:))
+            controls.append(popup)
+        }
+        for title in sheet.actions {
+            let button = NSButton(title: title, target: self, action: #selector(sheetAction(_:)))
+            button.bezelStyle = .rounded
+            button.identifier = NSUserInterfaceItemIdentifier("\(title):\(sheet.id)")
+            controls.append(button)
+        }
+        let analysis = NSButton(title: "详细分析", target: self, action: #selector(openDetail))
+        analysis.bezelStyle = .rounded
+        controls.append(analysis)
+        let stack = NSStackView(views: controls)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: content.topAnchor),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor),
+        ])
     }
 
     private func fillDetail(_ detail: HomeDetail) {
@@ -661,22 +663,6 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             selectedIndex = min(selectedIndex, drafts.count - 1)
             fillEditor(drafts[selectedIndex])
         }
-    }
-
-    private func statusRow(_ title: String, _ value: NSTextField) -> NSStackView {
-        let label = NSTextField(labelWithString: title)
-        label.font = .systemFont(ofSize: 12)
-        label.textColor = .secondaryLabelColor
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.widthAnchor.constraint(equalToConstant: 72).isActive = true
-        value.font = .systemFont(ofSize: 13)
-        value.lineBreakMode = .byTruncatingTail
-        if value !== adviceValue && value !== monitorValue { value.maximumNumberOfLines = 1 }
-        let stack = NSStackView(views: [label, value])
-        stack.orientation = .horizontal
-        stack.alignment = .firstBaseline
-        stack.spacing = 8
-        return stack
     }
 
     private func fixedField(_ text: String, width: Int, bold: Bool) -> NSTextField {
@@ -830,10 +816,47 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         switch sender.title {
         case "测速": onSpeedtest()
         case "刷新": onRefresh()
-        case "详细分析": openDetail()
         case "网址检测": openURLCheck()
         default: break
         }
+    }
+
+    @objc private func rowClicked(_ sender: NSClickGestureRecognizer) {
+        guard !busy, let id = sender.view?.identifier?.rawValue, !id.isEmpty else { return }
+        selectedLineID = id
+        onSwitch(id)
+    }
+
+    @objc private func openLineDetail(_ sender: NSButton) {
+        let raw = sender.identifier?.rawValue ?? ""
+        let id = String(raw.dropFirst("detail:".count))
+        guard let snap = lastSnapshot, let sheet = HomeBoard.lineSheet(snapshot: snap, id: id) else { return }
+        selectedLineID = id
+        fillLineSheet(sheet)
+        lineDetailWindow.center()
+        orderFront(lineDetailWindow)
+        rebuildFromLast()
+    }
+
+    @objc private func sheetAction(_ sender: NSButton) {
+        let raw = sender.identifier?.rawValue ?? ""
+        let parts = raw.split(separator: ":", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return }
+        if parts[0] == "取消暂停" {
+            onUnpause(parts[1])
+        } else if parts[0] == "重启" {
+            onLife("restart", parts[1])
+        }
+    }
+
+    @objc private func tunToggle(_ sender: NSButton) {
+        guard !updating else { return }
+        onTun(sender.identifier?.rawValue ?? "", sender.state == .on)
+    }
+
+    private func rebuildFromLast() {
+        guard let snap = lastSnapshot else { return }
+        rebuildLines(HomeBoard.page(snapshot: snap, report: lastReport, selectedID: selectedLineID))
     }
 
     @objc private func openDetail() {

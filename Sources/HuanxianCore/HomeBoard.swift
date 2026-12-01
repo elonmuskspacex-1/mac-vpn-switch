@@ -11,29 +11,35 @@ public enum HomeButtonKind: String, CaseIterable, Equatable {
 }
 
 public enum HomeColumn {
-    public static let name = 120
-    public static let metric = 88
-    public static let mark = 40
-    public static let button = 84
+    public static let source = 100
+    public static let name = 150
+    public static let latency = 88
+    public static let speed = 88
+    public static let detail = 84
+    public static let power = 64
+    public static let tun = 72
     public static let gap = 6
     public static let inset = 16
     public static let listPad = 4
     public static let rowPad = 8
-    /// Content width that fits the row after the card inset and the list padding.
+    /// Width of the first screen: four columns, one detail entry, and the selected row's two controls.
     public static let windowWidth = inset * 2
         + listPad * 2
         + rowPad * 2
-        + name + metric + mark
-        + button * HomeButtonKind.allCases.count
-        + gap * (HomeButtonKind.allCases.count + 2)
-    public static let columnTitles = ["名称", "状态", "当前"]
-    public static let homeActions = ["测速", "刷新", "详细分析", "网址检测"]
+        + source + name + latency + speed + detail + power + tun
+        + gap * 8
+    public static let columnTitles = ["来源", "名称", "延时", "下载速度"]
+    public static let homeActions = ["测速", "刷新", "网址检测"]
     public static let homeToggles = ["自动换线", "自动 TUN", "自动管理客户端"]
     public static let settingsTitle = "设置"
-    public static let accentActions = ["测速", "详细分析"]
+    public static let accentActions = ["测速"]
+    public static let detailEntry = "详细信息"
+    public static let emptyValue = "—"
     public static let emptyListText = "还没有线路"
     public static let rowHeight = 28
     public static let advancedTitles = ["线路", "开机自启", "全局快捷键", "外部控制", "复制令牌", "外部分析", "切换记录"]
+    /// Buttons that must not be copied onto every line, and must not be repeated inside 详细信息.
+    public static let hiddenRowButtons = ["启动", "退出", "重启", "开 TUN", "关 TUN", "取消暂停", "切换"]
 }
 
 public struct HomeButton: Equatable {
@@ -105,18 +111,27 @@ public enum HomeTone: String, Equatable {
 
 public struct HomeLineRow: Equatable {
     public var id: String
+    public var source: String
     public var name: String
-    public var nameWidth: Int
-    public var metric: String
-    public var metricWidth: Int
-    public var mark: String
-    public var markWidth: Int
+    public var latency: String
+    public var speed: String
     public var tone: HomeTone
     public var highlighted: Bool
-    public var buttons: [HomeButton]
-    public var tooltip: String
-    public var siteBrief: String
+    /// Only the selected row shows the combined start/quit control and the TUN switch.
+    public var showsLifeControls: Bool
+    public var powerTitle: String
+    public var powerEnabled: Bool
+    public var tunOn: Bool
+    public var detailTitle: String
+}
+
+public struct HomeLineSheet: Equatable {
+    public var id: String
+    public var title: String
+    public var body: String
     public var nodes: [LineNodeChoice]
+    /// Uncommon actions. Not the start/quit/TUN row from the list.
+    public var actions: [String]
 }
 
 public struct HomeStatus: Equatable {
@@ -159,24 +174,79 @@ public struct HomeDetail: Equatable {
 }
 
 public enum HomeBoard {
-    public static func page(snapshot: AppSnapshot, report: AnalysisReport) -> HomePage {
+    public static func page(snapshot: AppSnapshot, report: AnalysisReport, selectedID: String? = nil) -> HomePage {
         let link = connectivity(snapshot)
+        let active = snapshot.lines.first { $0.active }?.id
+        let selected = snapshot.lines.contains { $0.id == selectedID } ? selectedID : active
         return HomePage(
             status: HomeStatus(
                 line: snapshot.activeLabel.isEmpty ? "未知" : snapshot.activeLabel,
                 connectivity: link.text,
                 connectivityTone: link.tone,
                 proxy: snapshot.proxy.isEmpty ? "未知" : snapshot.proxy,
-                recommendation: sentence(snapshot: snapshot, report: report)
+                recommendation: ""
             ),
             actions: HomeColumn.homeActions,
             columnTitles: HomeColumn.columnTitles,
-            rows: snapshot.lines.sorted { $0.order < $1.order }.map { row($0, busy: snapshot.busy) },
+            rows: snapshot.lines.sorted { $0.order < $1.order }.map { row($0, busy: snapshot.busy, selected: $0.id == selected) },
             toggles: HomeColumn.homeToggles,
             settingsTitle: HomeColumn.settingsTitle,
             includesAnalysisBody: false,
             includesLog: false
         )
+    }
+
+    public static func lineSheet(snapshot: AppSnapshot, id: String) -> HomeLineSheet? {
+        guard let line = snapshot.lines.first(where: { $0.id == id }) else { return nil }
+        var parts = [
+            "来源 \(source(of: line))",
+            "名称 \(name(of: line))",
+            "延时 \(latencyText(line))",
+            "下载速度 \(speedText(line))",
+            line.score.map { "分数 \($0) \(line.band)" } ?? "分数 —",
+            line.siteBrief.isEmpty ? "各站 —" : line.siteBrief,
+        ]
+        if !line.runState.isEmpty { parts.append(line.runState) }
+        if !line.pauseReason.isEmpty { parts.append(line.pauseReason) }
+        if !line.scriptError.isEmpty { parts.append(line.scriptError) }
+        if line.active, !snapshot.proxy.isEmpty { parts.append("系统代理 \(snapshot.proxy)") }
+        var actions = ["重启"]
+        if line.paused { actions.append("取消暂停") }
+        return HomeLineSheet(id: line.id, title: HomeColumn.detailEntry, body: parts.joined(separator: "\n"), nodes: line.nodes, actions: actions)
+    }
+
+    public static func source(of line: LineStatus) -> String {
+        switch line.id {
+        case "shadowrocket": return "小火箭"
+        case "clash": return "mihomo"
+        case "jilianyun": return "极连云"
+        case "swiftgate": return "SwiftGate"
+        case "clashverge": return "Clash Verge"
+        default:
+            if !line.label.isEmpty { return line.label }
+            return line.id.isEmpty ? HomeColumn.emptyValue : line.id
+        }
+    }
+
+    public static func name(of line: LineStatus) -> String {
+        line.label.isEmpty ? HomeColumn.emptyValue : line.label
+    }
+
+    /// Probe delay when that sample succeeded. Otherwise the average from stored site checks. Never a made-up number.
+    public static func latencyText(_ line: LineStatus) -> String {
+        if line.reachable == true, let milliseconds = line.latencyMs {
+            return "\(milliseconds) ms"
+        }
+        if let average = line.averageLatencyMs {
+            return "\(average) ms"
+        }
+        return HomeColumn.emptyValue
+    }
+
+    /// Throughput is not measured. Leave the cell empty rather than inventing a speed.
+    public static func speedText(_ line: LineStatus) -> String {
+        _ = line
+        return HomeColumn.emptyValue
     }
 
     public static func detail(snapshot: AppSnapshot, report: AnalysisReport) -> HomeDetail {
@@ -269,48 +339,20 @@ public enum HomeBoard {
         return "未测"
     }
 
-    private static func row(_ line: LineStatus, busy: Bool) -> HomeLineRow {
-        var notes: [String] = []
-        if !line.runState.isEmpty { notes.append(line.runState) }
-        if !line.pauseReason.isEmpty { notes.append(line.pauseReason) }
-        if !line.scriptError.isEmpty { notes.append(line.scriptError) }
-        if line.tunOn { notes.append("TUN 开") }
-        if !line.tunDetail.isEmpty { notes.append(line.tunDetail) }
-        if !line.siteBrief.isEmpty { notes.append(line.siteBrief) }
-        let buttons = HomeButtonKind.allCases.map { kind -> HomeButton in
-            let visible = kind != .unpause || line.paused
-            let enabled: Bool
-            switch kind {
-            case .switchLine:
-                enabled = line.enabled && !line.active && !busy
-            case .start, .quit, .restart, .unpause:
-                enabled = !busy
-            case .tunOn, .tunOff:
-                enabled = true
-            }
-            let identifier: String
-            switch kind {
-            case .start: identifier = "start:\(line.id)"
-            case .quit: identifier = "quit:\(line.id)"
-            case .restart: identifier = "restart:\(line.id)"
-            default: identifier = line.id
-            }
-            return HomeButton(title: kind.rawValue, width: HomeColumn.button, visible: visible, enabled: enabled, identifier: identifier)
-        }
-        return HomeLineRow(
+    private static func row(_ line: LineStatus, busy: Bool, selected: Bool) -> HomeLineRow {
+        HomeLineRow(
             id: line.id,
-            name: line.label,
-            nameWidth: HomeColumn.name,
-            metric: metric(line),
-            metricWidth: HomeColumn.metric,
-            mark: line.active ? "当前" : "",
-            markWidth: HomeColumn.mark,
+            source: source(of: line),
+            name: name(of: line),
+            latency: latencyText(line),
+            speed: speedText(line),
             tone: metricTone(line),
             highlighted: line.active,
-            buttons: buttons,
-            tooltip: notes.joined(separator: "\n"),
-            siteBrief: line.siteBrief,
-            nodes: line.nodes
+            showsLifeControls: selected,
+            powerTitle: line.running == true ? "退出" : "启动",
+            powerEnabled: !busy,
+            tunOn: line.tunOn,
+            detailTitle: HomeColumn.detailEntry
         )
     }
 }

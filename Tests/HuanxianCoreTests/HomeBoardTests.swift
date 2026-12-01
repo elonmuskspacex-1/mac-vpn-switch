@@ -4,8 +4,16 @@ import XCTest
 final class HomeBoardTests: XCTestCase {
     func testHomePageKeepsAnalysisAndLogsOffTheMainSurface() {
         let page = HomeBoard.page(snapshot: sampleSnapshot(), report: sampleReport(label: "小火箭"))
-        XCTAssertEqual(page.actions, ["测速", "刷新", "详细分析", "网址检测"])
+        XCTAssertEqual(page.actions, ["测速", "刷新", "网址检测"])
+        XCTAssertEqual(page.columnTitles, ["来源", "名称", "延时", "下载速度"])
         XCTAssertFalse(page.actions.contains("选择线路"))
+        XCTAssertFalse(page.actions.contains("详细分析"))
+        let visible = page.rows.map { "\($0.source) \($0.name) \($0.latency) \($0.speed)" }.joined(separator: "\n")
+        XCTAssertFalse(visible.contains("HTTP"))
+        XCTAssertFalse(visible.contains("启动"))
+        XCTAssertFalse(visible.contains("开 TUN"))
+        XCTAssertEqual(page.rows.map(\.detailTitle), Array(repeating: "详细信息", count: page.rows.count))
+        XCTAssertEqual(page.rows.filter(\.showsLifeControls).count, 1)
         XCTAssertEqual(page.toggles, ["自动换线", "自动 TUN", "自动管理客户端"])
         XCTAssertEqual(page.settingsTitle, "设置")
         XCTAssertFalse(page.includesAnalysisBody)
@@ -23,10 +31,10 @@ final class HomeBoardTests: XCTestCase {
         let snapshot = sampleSnapshot()
         let report = sampleReport(label: "mihomo")
         let page = HomeBoard.page(snapshot: snapshot, report: report)
-        XCTAssertTrue(page.actions.contains("详细分析"))
+        XCTAssertFalse(page.actions.contains("详细分析"))
+        XCTAssertEqual(page.status.recommendation, "")
         let detail = HomeBoard.detail(snapshot: snapshot, report: report)
         XCTAssertEqual(detail.title, "详细分析")
-        XCTAssertEqual(detail.recommendation, page.status.recommendation)
         XCTAssertEqual(detail.recommendation, "当前 小火箭 延迟 30 ms。")
         XCTAssertFalse(detail.recommendation.contains("建议切到"))
         XCTAssertEqual(detail.body, AnalysisText.render(report))
@@ -61,39 +69,51 @@ final class HomeBoardTests: XCTestCase {
         XCTAssertEqual(HomeBoard.sentence(snapshot: snapshot, report: report), "当前 小火箭。")
     }
 
-    func testLineRowsShareColumnWidthsAndButtonOrder() {
+    func testFirstScreenIsFourColumnsAndDetailIsSeparate() {
         var snapshot = sampleSnapshot()
+        snapshot.lines[0].siteBrief = "google 通 HTTP 204 30 ms"
         snapshot.lines[2].paused = true
         snapshot.lines[2].pauseReason = "已暂停（3 次失败）"
+        snapshot.lines[2].running = false
+        snapshot.lines[0].running = true
+        snapshot.lines[0].averageLatencyMs = 40
         snapshot.busy = true
-        let rows = HomeBoard.page(snapshot: snapshot, report: sampleReport(label: nil)).rows
+        let page = HomeBoard.page(snapshot: snapshot, report: sampleReport(label: nil))
+        let rows = page.rows
+        XCTAssertEqual(page.columnTitles, ["来源", "名称", "延时", "下载速度"])
         XCTAssertEqual(rows.map(\.id), ["shadowrocket", "clash", "jilianyun"])
-        XCTAssertEqual(rows.map(\.nameWidth), [HomeColumn.name, HomeColumn.name, HomeColumn.name])
-        XCTAssertEqual(rows.map(\.metricWidth), [HomeColumn.metric, HomeColumn.metric, HomeColumn.metric])
-        XCTAssertEqual(rows.map(\.markWidth), [HomeColumn.mark, HomeColumn.mark, HomeColumn.mark])
-        XCTAssertEqual(rows.map(\.mark), ["当前", "", ""])
-        XCTAssertEqual(rows.map(\.metric), ["30 ms", "未测", "暂停"])
-        let titles = HomeButtonKind.allCases.map(\.rawValue)
-        for row in rows {
-            XCTAssertEqual(row.buttons.map(\.title), titles)
-            XCTAssertEqual(row.buttons.map(\.width), Array(repeating: HomeColumn.button, count: titles.count))
-            XCTAssertEqual(row.buttons.map(\.visible), titles.map { $0 != "取消暂停" || row.id == "jilianyun" })
+        XCTAssertEqual(rows.map(\.source), ["小火箭", "mihomo", "极连云"])
+        XCTAssertEqual(rows.map(\.latency), ["30 ms", "—", "—"])
+        XCTAssertEqual(rows.map(\.speed), ["—", "—", "—"])
+        XCTAssertEqual(rows.map(\.showsLifeControls), [true, false, false])
+        XCTAssertEqual(rows[0].powerTitle, "退出")
+        XCTAssertEqual(rows[2].powerTitle, "启动")
+        XCTAssertFalse(rows[0].powerEnabled)
+        let list = rows.map { "\($0.source) \($0.name) \($0.latency) \($0.speed) \($0.detailTitle)" }.joined(separator: "\n")
+        XCTAssertFalse(list.contains("HTTP"))
+        XCTAssertFalse(list.contains("已暂停"))
+        for title in HomeColumn.hiddenRowButtons where title != "启动" && title != "退出" {
+            XCTAssertFalse(list.contains(title), title)
         }
-        XCTAssertEqual(rows[0].buttons.first { $0.title == "切换" }?.enabled, false)
-        XCTAssertEqual(rows[1].buttons.first { $0.title == "切换" }?.enabled, false)
-        XCTAssertEqual(rows[1].buttons.first { $0.title == "启动" }?.identifier, "start:clash")
-        XCTAssertEqual(rows[2].buttons.first { $0.title == "取消暂停" }?.visible, true)
-        XCTAssertEqual(rows[2].tooltip.contains("已暂停（3 次失败）"), true)
-        XCTAssertEqual(
-            HomeColumn.windowWidth,
-            HomeColumn.inset * 2
-                + HomeColumn.listPad * 2
-                + HomeColumn.rowPad * 2
-                + HomeColumn.name + HomeColumn.metric + HomeColumn.mark
-                + HomeColumn.button * titles.count
-                + HomeColumn.gap * (titles.count + 2)
-        )
-        XCTAssertGreaterThanOrEqual(HomeColumn.windowWidth, 922)
+        let sheet = HomeBoard.lineSheet(snapshot: snapshot, id: "jilianyun")
+        XCTAssertEqual(sheet?.title, "详细信息")
+        XCTAssertTrue(sheet?.body.contains("已暂停（3 次失败）") == true)
+        XCTAssertTrue(sheet?.body.contains("HTTP") == false)
+        XCTAssertEqual(sheet?.actions, ["重启", "取消暂停"])
+        for banned in ["启动", "退出", "开 TUN", "关 TUN"] {
+            XCTAssertFalse(sheet?.actions.contains(banned) == true, banned)
+            XCTAssertFalse(sheet?.body.contains(banned) == true, banned)
+        }
+        let rocket = HomeBoard.lineSheet(snapshot: snapshot, id: "shadowrocket")
+        XCTAssertTrue(rocket?.body.contains("google 通 HTTP 204") == true)
+        XCTAssertEqual(rocket?.actions, ["重启"])
+        snapshot.lines[1].latencyMs = nil
+        snapshot.lines[1].reachable = nil
+        snapshot.lines[1].averageLatencyMs = 55
+        XCTAssertEqual(HomeBoard.latencyText(snapshot.lines[1]), "55 ms")
+        snapshot.lines[1].averageLatencyMs = nil
+        XCTAssertEqual(HomeBoard.latencyText(snapshot.lines[1]), "—")
+        XCTAssertEqual(HomeBoard.speedText(snapshot.lines[1]), "—")
         XCTAssertEqual(HomeWindow.minContentHeight, 420)
         XCTAssertEqual(HomeWindow.contentHeight, 520)
     }
@@ -105,7 +125,7 @@ final class HomeBoardTests: XCTestCase {
         XCTAssertNil(thumbnail)
         XCTAssertEqual(placed.width, HomeWindow.contentWidth)
         XCTAssertEqual(placed.height, HomeWindow.contentHeight)
-        XCTAssertGreaterThanOrEqual(placed.width, 922)
+        XCTAssertEqual(placed.width, HomeWindow.contentWidth)
         XCTAssertGreaterThanOrEqual(placed.height, HomeWindow.minContentHeight)
         XCTAssertEqual(placed.x, (screen.width - placed.width) / 2)
         XCTAssertEqual(placed.y, (screen.height - placed.height) / 2)
@@ -156,7 +176,7 @@ final class HomeBoardTests: XCTestCase {
         XCTAssertEqual(HomeBoard.metricTone(snapshot.lines[1]), .red)
         snapshot.lines[2].paused = true
         XCTAssertEqual(HomeBoard.metricTone(snapshot.lines[2]), .paused)
-        XCTAssertEqual(HomeColumn.accentActions, ["测速", "详细分析"])
+        XCTAssertEqual(HomeColumn.accentActions, ["测速"])
     }
 
     func testRefreshingCheckboxesDoesNotTurnSavedSwitchesOn() throws {
