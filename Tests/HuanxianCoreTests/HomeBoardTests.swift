@@ -83,6 +83,7 @@ final class HomeBoardTests: XCTestCase {
         XCTAssertEqual(page.columnTitles, ["来源", "名称", "延时", "下载速度"])
         XCTAssertEqual(rows.map(\.id), ["shadowrocket", "clash", "jilianyun"])
         XCTAssertEqual(rows.map(\.source), ["小火箭", "mihomo", "极连云"])
+        XCTAssertEqual(rows.map(\.name), ["—", "—", "—"])
         XCTAssertEqual(rows.map(\.latency), ["30 ms", "—", "—"])
         XCTAssertEqual(rows.map(\.speed), ["—", "—", "—"])
         XCTAssertEqual(rows.map(\.showsLifeControls), [true, false, false])
@@ -114,6 +115,11 @@ final class HomeBoardTests: XCTestCase {
         snapshot.lines[1].averageLatencyMs = nil
         XCTAssertEqual(HomeBoard.latencyText(snapshot.lines[1]), "—")
         XCTAssertEqual(HomeBoard.speedText(snapshot.lines[1]), "—")
+        snapshot.lines[1].nodeName = "香港 01"
+        let named = HomeBoard.page(snapshot: snapshot, report: sampleReport(label: nil))
+        XCTAssertEqual(named.rows[1].source, "mihomo")
+        XCTAssertEqual(named.rows[1].name, "香港 01")
+        XCTAssertNotEqual(named.rows[1].name, named.rows[1].source)
         XCTAssertEqual(HomeWindow.minContentHeight, 420)
         XCTAssertEqual(HomeWindow.contentHeight, 520)
     }

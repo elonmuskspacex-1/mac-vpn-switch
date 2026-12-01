@@ -28,6 +28,8 @@ public struct LineStatus: Codable, Equatable {
     /// One line per checked site: name, up or down, HTTP status, latency. Empty until a check is stored.
     public var siteBrief: String
     public var nodes: [LineNodeChoice]
+    /// The node the client says it is using. Empty when that name was not read.
+    public var nodeName: String
 
     public init(
         id: String,
@@ -55,7 +57,8 @@ public struct LineStatus: Codable, Equatable {
         tunDetail: String = "",
         runState: String = "",
         siteBrief: String = "",
-        nodes: [LineNodeChoice] = []
+        nodes: [LineNodeChoice] = [],
+        nodeName: String = ""
     ) {
         self.id = id
         self.label = label
@@ -83,6 +86,7 @@ public struct LineStatus: Codable, Equatable {
         self.runState = runState
         self.siteBrief = siteBrief
         self.nodes = nodes
+        self.nodeName = nodeName
     }
 }
 

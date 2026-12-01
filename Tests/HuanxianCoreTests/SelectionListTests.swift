@@ -2,6 +2,23 @@ import XCTest
 @testable import HuanxianCore
 
 final class SelectionListTests: XCTestCase {
+    func testCurrentNodeFollowsTheGroupActuallyInUse() {
+        let nested = """
+        {"proxies":{
+          "GLOBAL":{"type":"Selector","now":"自动选择","all":["自动选择"]},
+          "自动选择":{"type":"URLTest","now":"日本 02","all":["日本 02"]},
+          "日本 02":{"type":"Vless"}
+        }}
+        """
+        XCTAssertEqual(ClashJSON.picture(proxiesJSON: nested, providersJSON: "", delayStatus: 200).currentNode, "日本 02")
+        let direct = #"{"proxies":{"GLOBAL":{"type":"Selector","now":"DIRECT","all":["DIRECT"]},"DIRECT":{"type":"Direct"}}}"#
+        XCTAssertEqual(ClashJSON.picture(proxiesJSON: direct, providersJSON: "", delayStatus: 200).currentNode, "")
+        let missing = #"{"proxies":{"GLOBAL":{"type":"Selector","now":"","all":[]}}}"#
+        XCTAssertEqual(ClashJSON.picture(proxiesJSON: missing, providersJSON: "", delayStatus: 200).currentNode, "")
+        let secret = "fixture-marker"
+        XCTAssertFalse(ClashJSON.picture(proxiesJSON: nested, providersJSON: "secret: \(secret)", delayStatus: 200).currentNode.contains(secret))
+    }
+
     func testSnapshotLinesShowBeforeAnyScore() {
         let lines = [
             line("shadowrocket", "小火箭", active: true, score: 100, band: "通"),
@@ -30,6 +47,7 @@ final class SelectionListTests: XCTestCase {
         """
         let picture = ClashJSON.picture(proxiesJSON: json, providersJSON: "", delayStatus: 404)
         XCTAssertEqual(picture.listedNodes.map(\.name), ["香港 01"])
+        XCTAssertEqual(picture.currentNode, "香港 01")
         XCTAssertEqual(picture.listedNodes.map(\.group), ["GLOBAL"])
         XCTAssertTrue(picture.emptyGroups.contains("化A"))
         let note = NativeLogic.clashDetail(portOpen: true, picture: picture)

@@ -228,8 +228,10 @@ public enum HomeBoard {
         }
     }
 
+    /// The node the client reports as current. The client display name stays in 来源.
     public static func name(of line: LineStatus) -> String {
-        line.label.isEmpty ? HomeColumn.emptyValue : line.label
+        let node = line.nodeName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return node.isEmpty ? HomeColumn.emptyValue : node
     }
 
     /// Probe delay when that sample succeeded. Otherwise the average from stored site checks. Never a made-up number.

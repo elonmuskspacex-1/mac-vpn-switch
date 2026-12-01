@@ -1558,7 +1558,8 @@ public final class Engine {
                 tunDetail: tunNotes[line.id] ?? (lastTunOwner?.clientID == line.id ? (lastTunOwner?.detail ?? "") : ""),
                 runState: discoveredRunState(line),
                 siteBrief: siteBrief(card),
-                nodes: nodes
+                nodes: nodes,
+                nodeName: picture?.currentNode ?? ""
             )
         }
         let synthetic = ["HEALTHY": summary.healthy ? "1" : "0"]

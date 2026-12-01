@@ -117,8 +117,10 @@ public struct ClashPicture: Equatable {
     public var unauthorized: Bool
     public var listedNodes: [ClashNode]
     public var diagnosis: String
+    /// Name currently selected in the controller. Empty when it was not read.
+    public var currentNode: String
 
-    public init(apiUp: Bool, selectors: Int, nodes: Int, alive: Int, providerNote: String, delayMissing: Bool, emptyGroups: [String] = [], unauthorized: Bool = false, listedNodes: [ClashNode] = [], diagnosis: String = "") {
+    public init(apiUp: Bool, selectors: Int, nodes: Int, alive: Int, providerNote: String, delayMissing: Bool, emptyGroups: [String] = [], unauthorized: Bool = false, listedNodes: [ClashNode] = [], diagnosis: String = "", currentNode: String = "") {
         self.apiUp = apiUp
         self.selectors = selectors
         self.nodes = nodes
@@ -129,6 +131,7 @@ public struct ClashPicture: Equatable {
         self.unauthorized = unauthorized
         self.listedNodes = listedNodes
         self.diagnosis = diagnosis
+        self.currentNode = currentNode
     }
 
     public static let unavailable = ClashPicture(apiUp: false, selectors: 0, nodes: 0, alive: 0, providerNote: "", delayMissing: false)
@@ -184,6 +187,7 @@ public enum ClashJSON {
         let providers = providerNodes(in: providersJSON)
         let grouped = Set(proxies.values.compactMap { $0 as? [String: Any] }.flatMap { $0["all"] as? [String] ?? [] })
         let report = diagnose(proxies: proxies, providers: providers, groupedNames: grouped, emptyGroups: emptyGroups)
+        let current = currentSelection(in: proxies) ?? ""
         let usableLeaves = proxies.reduce(0) { count, item in
             guard let info = item.value as? [String: Any] else { return count }
             return count + (usableLeaf(name: item.key, type: info["type"] as? String ?? "") ? 1 : 0)
@@ -197,8 +201,27 @@ public enum ClashJSON {
             delayMissing: delayStatus == 404,
             emptyGroups: report.emptyGroups,
             listedNodes: report.nodes,
-            diagnosis: report.diagnosis
+            diagnosis: report.diagnosis,
+            currentNode: current
         )
+    }
+
+    /// The node GLOBAL is using. If that choice is itself a group, use the group's own `now`. Built-in names are not a node.
+    public static func currentSelection(in proxies: [String: Any]) -> String? {
+        guard let global = proxies["GLOBAL"] as? [String: Any] else { return nil }
+        let chosen = (global["now"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if chosen.isEmpty { return nil }
+        var name = chosen
+        if let info = proxies[chosen] as? [String: Any] {
+            let type = info["type"] as? String ?? ""
+            if type == "Selector" || type == "URLTest" || type == "Fallback" || type == "LoadBalance" {
+                let nested = (info["now"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !nested.isEmpty { name = nested }
+            }
+        }
+        if builtinNames.contains(name.uppercased()) { return nil }
+        if SubscriptionNodes.isAnnouncement(name) { return nil }
+        return name
     }
 
     private static let builtinNames: Set<String> = ["DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS", "GLOBAL"]
