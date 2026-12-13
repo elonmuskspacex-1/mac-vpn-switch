@@ -95,9 +95,11 @@ final class MihomoFamilyTests: XCTestCase {
             records: [ProcessRecord(pid: 7, name: "core", command: command)]
         )
         let pictures = SecretRecordingClash()
+        let prober = FakeProber()
+        prober.samples["swiftgate"] = sample("swiftgate", ms: 30)
         let engine = Engine(
             scripts: FakeCtl(fields: [:]),
-            prober: FakeProber(),
+            prober: prober,
             paths: AppPaths(root: dir),
             native: native,
             clashPictures: pictures,

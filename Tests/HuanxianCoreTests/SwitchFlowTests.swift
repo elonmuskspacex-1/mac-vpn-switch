@@ -37,9 +37,11 @@ final class SwitchFlowTests: XCTestCase {
                 ProcessRecord(pid: 29946, name: "core", command: "/Applications/SwiftGate.app/Contents/Resources/binary/darwin/arm64/core -d /tmp/sg -f -", ppid: 10),
             ]
         )
+        let prober = FakeProber()
+        prober.samples["swiftgate"] = sample("swiftgate", ms: 40)
         let engine = Engine(
             scripts: FakeCtl(fields: [:]),
-            prober: FakeProber(),
+            prober: prober,
             paths: AppPaths(root: dir),
             env: ["HUANXIAN_FORBID_SWITCH": "1"],
             native: native,

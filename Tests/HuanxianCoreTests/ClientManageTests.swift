@@ -152,6 +152,10 @@ private final class Harness {
             ClientSpec(id: "swiftgate", label: "SwiftGate", proxyPort: 7898, proxyProtocol: .http, apiPort: nil, enabled: true, order: 3, mode: .native, scriptPath: ""),
         ], to: AppPaths(root: dir).clients)
         let clockBox = box
+        let prober = FakeProber()
+        for id in ["shadowrocket", "clash", "jilianyun", "swiftgate"] {
+            prober.samples[id] = sample(id, ms: 40)
+        }
         native.view = SystemView(
             listeners: [
                 PortListener(port: 1082, process: "Shadowrocket", pid: 2),
@@ -165,7 +169,7 @@ private final class Harness {
         )
         engine = Engine(
             scripts: FakeCtl(fields: [:]),
-            prober: FakeProber(),
+            prober: prober,
             paths: AppPaths(root: dir),
             clock: { clockBox.now },
             env: env,

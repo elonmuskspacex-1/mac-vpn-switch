@@ -235,10 +235,11 @@ final class NativeModeTests: XCTestCase {
             processes: ["mihomo", "极连云"]
         )
         let ctl = FakeCtl(fields: [:])
+        let prober = FakeProber()
         let box = Box(now)
         let engine = Engine(
             scripts: ctl,
-            prober: FakeProber(),
+            prober: prober,
             paths: AppPaths(root: dir),
             clock: { box.now },
             sites: PortSites(upPort: 7890),
@@ -252,6 +253,7 @@ final class NativeModeTests: XCTestCase {
         let paused = engine.switchLine("jilianyun", source: .auto, reason: nil)
         XCTAssertEqual(paused.error, "paused")
         XCTAssertFalse(native.applied.contains { $0.0 == 7892 })
+        prober.samples["shadowrocket"] = sample("shadowrocket", ms: 30)
         let manual = engine.switchLine("shadowrocket", source: .window, reason: nil)
         XCTAssertTrue(manual.ok, manual.message)
         XCTAssertEqual(native.applied.map(\.0), [1082])

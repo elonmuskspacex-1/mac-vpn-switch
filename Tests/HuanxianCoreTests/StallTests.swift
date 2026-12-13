@@ -51,9 +51,11 @@ final class StallTests: XCTestCase {
         )
         let sites = ProtocolSites()
         let box = Box(Date(timeIntervalSince1970: 1_800_000_000))
+        let prober = FakeProber()
+        prober.samples["swiftgate"] = sample("swiftgate", ms: 40)
         let engine = Engine(
             scripts: FakeCtl(fields: [:]),
-            prober: FakeProber(),
+            prober: prober,
             paths: paths,
             clock: { box.now },
             sites: sites,

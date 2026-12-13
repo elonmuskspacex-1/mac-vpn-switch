@@ -321,6 +321,141 @@ public final class Engine {
         return presence.appRunning == running
     }
 
+    private struct TunnelCloseResult {
+        var action: TunnelHandoff.Action
+        var error: String?
+    }
+
+    /// The client that currently owns the system proxy. Empty when the proxy is off or matches nobody.
+    private func proxyClientID(system: SystemView) -> String {
+        let port = TunnelHandoff.originalProxy(system)?.port ?? 0
+        guard port > 0 else { return "" }
+        let rows = withLock { clients }
+        let ends = withLock { endpoints }
+        for client in rows where client.enabled {
+            let discovered = ends.first { $0.clientID == client.id }?.mixedPort ?? 0
+            let known = discovered > 0 ? discovered : client.proxyPort
+            if known == port { return client.id }
+        }
+        return ""
+    }
+
+    /// Turns the current tunnel off and waits until its utun is no longer the default route.
+    /// Does not quit the process, and does not enable TUN on the target.
+    private func closeCurrentTunnel(clientID: String, targetID: String) -> TunnelCloseResult {
+        if clientID.isEmpty || clientID == targetID {
+            return TunnelCloseResult(action: .none, error: nil)
+        }
+        let system = native.readSystem()
+        let services = native.vpnServices()
+        let action = TunnelHandoff.plan(
+            clientID: clientID,
+            system: system,
+            services: services,
+            canPatch: canPatch(clientID),
+            canAccessibility: canUseAccessibility(clientID)
+        )
+        switch action {
+        case .none:
+            return TunnelCloseResult(action: .none, error: nil)
+        case .needController:
+            return TunnelCloseResult(action: .none, error: "\(label(clientID)) 的 TUN 还开着，但没有可用的控制器，没有切换。系统代理未改。")
+        case .needAccessibility:
+            return TunnelCloseResult(action: .none, error: "SwiftGate 的 TUN 还开着，换线关不掉，没有切换。请先在 SwiftGate 里关掉 TUN。系统代理未改。")
+        case .unknown:
+            return TunnelCloseResult(action: .none, error: "当前线路的隧道还开着，换线不知道怎么关，没有切换。系统代理未改。")
+        case .systemVPN(let service):
+            _ = native.stopVPN(service)
+            if !tunnelIsDown(clientID) {
+                _ = native.openURL(ShadowrocketVPN.disconnectURL)
+            }
+            if !tunnelIsDown(clientID) {
+                if !serviceStillConnected(service) {
+                    _ = native.startVPN(service)
+                }
+                return TunnelCloseResult(action: .none, error: "没能确认小火箭的系统 VPN 已断开，默认路由仍走它的隧道。系统代理未改。")
+            }
+            return TunnelCloseResult(action: .systemVPN(service), error: nil)
+        case .urlScheme:
+            _ = native.openURL(ShadowrocketVPN.disconnectURL)
+            if !tunnelIsDown(clientID) {
+                return TunnelCloseResult(action: .none, error: "没找到小火箭的系统 VPN 服务，地址唤起也没有断开隧道。系统代理未改。")
+            }
+            let service = native.vpnServices().first { $0.shadowrocket }?.id ?? ""
+            return TunnelCloseResult(action: service.isEmpty ? .urlScheme : .systemVPN(service), error: nil)
+        case .controller:
+            let message = applyTunStep(clientID: clientID, enabled: false)
+            if tunnelIsDown(clientID) {
+                return TunnelCloseResult(action: .controller, error: nil)
+            }
+            _ = applyTunStep(clientID: clientID, enabled: true)
+            let detail = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            return TunnelCloseResult(action: .none, error: "没能关掉\(label(clientID))的 TUN。\(detail) 系统代理未改。")
+        case .accessibility:
+            let message = applyTunStep(clientID: clientID, enabled: false)
+            if !tunnelIsDown(clientID) {
+                _ = applyTunStep(clientID: clientID, enabled: true)
+                return TunnelCloseResult(action: .none, error: "没能关掉 SwiftGate 的 TUN。\(message) 系统代理未改。")
+            }
+            return TunnelCloseResult(action: .accessibility, error: nil)
+        }
+    }
+
+    private func tunnelIsDown(_ clientID: String) -> Bool {
+        if TunnelHandoff.isUp(clientID: clientID, system: native.readSystem(), services: native.vpnServices()) == false {
+            return true
+        }
+        for _ in 0..<8 {
+            linger(0.4)
+            if !TunnelHandoff.isUp(clientID: clientID, system: native.readSystem(), services: native.vpnServices()) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func serviceStillConnected(_ service: String) -> Bool {
+        native.vpnServices().contains { $0.id == service && $0.connected }
+    }
+
+    private func canPatch(_ clientID: String) -> Bool {
+        if case .patch = capability(clientID) { return tunActor != nil }
+        return false
+    }
+
+    private func canUseAccessibility(_ clientID: String) -> Bool {
+        if case .accessibility = capability(clientID) { return tunActor != nil }
+        return false
+    }
+
+    /// Puts the previous tunnel and system proxy back. Called only after the current tunnel was closed or the proxy was touched.
+    private func rollbackTunnel(_ closed: TunnelHandoff.Action, original: SystemView, proxyClient: String, touchedProxy: Bool) -> String {
+        var notes: [String] = []
+        switch closed {
+        case .systemVPN(let service):
+            let started = native.startVPN(service)
+            if started.code != 0 {
+                notes.append("重新连接原来的系统 VPN 失败")
+            }
+        case .controller, .accessibility:
+            let message = applyTunStep(clientID: proxyClient, enabled: true)
+            if !message.contains("已打开") {
+                notes.append(message)
+            }
+        case .urlScheme:
+            notes.append("小火箭隧道是用地址唤起断开的，请在小火箭里重新连接")
+        case .none, .needController, .needAccessibility, .unknown:
+            break
+        }
+        if touchedProxy, let previous = TunnelHandoff.originalProxy(original) {
+            let restored = native.setProxy(port: previous.port, kind: previous.kind)
+            if restored.code != 0 {
+                notes.append("恢复原来的系统代理失败")
+            }
+        }
+        return notes.joined(separator: "。")
+    }
+
     /// Runs inside the one switch operation. Does nothing while auto-manage is off.
     /// A stuck tunnel stops the switch before the proxy changes. Others are quit only after the new proxy is in place.
     private func manageAroundProxy(spec: ClientSpec, port: Int, apply: () -> CtlResult) -> (CtlResult, String) {
@@ -1138,6 +1273,7 @@ public final class Engine {
             withLock { pauses[client] = LinePause() }
         }
         var why = reason ?? defaultReason(source)
+        var fromID = prepared.2
         let timeout = withLock { config.scriptTimeoutSeconds }
         withLock { busy = true }
         let switched: CtlResult
@@ -1169,28 +1305,53 @@ public final class Engine {
             if !listening {
                 switched = CtlResult(code: 1, stdout: "", stderr: missingPortMessage(spec: spec, endpoint: endpoint, port: port) + "\n")
             } else {
-                let apply = { () -> CtlResult in
-                    self.native.setProxy(port: port, kind: spec.proxyProtocol)
-                }
-                let managed = manageAroundProxy(spec: spec, port: port, apply: apply)
-                let verdict = SwitchCheck.judge(
-                    port: port,
-                    kind: spec.proxyProtocol,
-                    code: managed.0.code,
-                    stderr: managed.0.stderr,
-                    system: native.readSystem(),
-                    exclusiveNote: managed.1
-                )
-                switch verdict {
-                case .success:
-                    switched = managed.0
-                    why += "。发现端口 \(port)"
-                case .partial(let note):
-                    switched = CtlResult(code: 2, stdout: managed.0.stdout, stderr: note + "\n")
-                    why = "部分完成：系统代理已指向 \(label(spec.id)) 127.0.0.1:\(port)，但\(note)"
-                case .failed(let detail):
-                    switched = CtlResult(code: managed.0.code == 0 ? 1 : managed.0.code, stdout: "", stderr: detail + "\n")
-                    why = detail
+                let preview = prober.measure(client: spec.id, port: port, proxyProtocol: spec.proxyProtocol, timeout: withLock { config.probeTimeoutSeconds })
+                if !preview.reachable {
+                    switched = CtlResult(code: 1, stdout: "", stderr: "目标 127.0.0.1:\(port) 探测不通。系统代理未改，隧道未关。\n")
+                } else {
+                    let before = native.readSystem()
+                    let currentID = proxyClientID(system: before)
+                    if !currentID.isEmpty { fromID = currentID }
+                    let closed = closeCurrentTunnel(clientID: currentID, targetID: spec.id)
+                    if let error = closed.error {
+                        switched = CtlResult(code: 1, stdout: "", stderr: error + "\n")
+                        why = error
+                    } else {
+                        var touched = false
+                        let apply = { () -> CtlResult in
+                            touched = true
+                            return self.native.setProxy(port: port, kind: spec.proxyProtocol)
+                        }
+                        let managed = manageAroundProxy(spec: spec, port: port, apply: apply)
+                        let verdict = SwitchCheck.judge(
+                            port: port,
+                            kind: spec.proxyProtocol,
+                            code: managed.0.code,
+                            stderr: managed.0.stderr,
+                            system: native.readSystem(),
+                            exclusiveNote: managed.1
+                        )
+                        switch verdict {
+                        case .success, .partial:
+                            let again = prober.measure(client: spec.id, port: port, proxyProtocol: spec.proxyProtocol, timeout: withLock { config.probeTimeoutSeconds })
+                            if !again.reachable {
+                                let restored = rollbackTunnel(closed.action, original: before, proxyClient: currentID, touchedProxy: touched)
+                                switched = CtlResult(code: 1, stdout: "", stderr: "切换后经 127.0.0.1:\(port) 的探测不通。已尝试恢复原来的隧道和代理。\(restored)\n")
+                                why = "切换后探测不通，已尝试恢复原来的隧道和代理。"
+                            } else if case .partial(let note) = verdict {
+                                switched = CtlResult(code: 2, stdout: managed.0.stdout, stderr: note + "\n")
+                                why = "部分完成：系统代理已指向 \(label(spec.id)) 127.0.0.1:\(port)，但\(note)"
+                            } else {
+                                switched = managed.0
+                                why += "。发现端口 \(port)"
+                                if closed.action != .none { why += "。已先关掉当前隧道" }
+                            }
+                        case .failed(let detail):
+                            let restored = rollbackTunnel(closed.action, original: before, proxyClient: currentID, touchedProxy: touched)
+                            switched = CtlResult(code: managed.0.code == 0 ? 1 : managed.0.code, stdout: "", stderr: detail + " 已尝试恢复原来的隧道和代理。\(restored)\n")
+                            why = detail + " 已尝试恢复原来的隧道和代理。"
+                        }
+                    }
                 }
             }
         }
@@ -1203,7 +1364,7 @@ public final class Engine {
         }
         return withLock {
             busy = false
-            let from = prepared.2
+            let from = fromID
             if switched.code != 0 {
                 var existing = observations[client] ?? LineObservation(
                     id: client,

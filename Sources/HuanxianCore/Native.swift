@@ -876,6 +876,29 @@ public protocol NativeControlling: AnyObject {
     func setProxy(port: Int, kind: ProxyProtocol) -> CtlResult
     func openApplication(_ name: String) -> CtlResult
     func openBundle(_ bundleID: String) -> CtlResult
+    func vpnServices() -> [VPNService]
+    func stopVPN(_ service: String) -> CtlResult
+    func startVPN(_ service: String) -> CtlResult
+    func openURL(_ url: String) -> CtlResult
+}
+
+extension NativeControlling {
+    public func vpnServices() -> [VPNService] { [] }
+
+    public func stopVPN(_ service: String) -> CtlResult {
+        _ = service
+        return CtlResult(code: 1, stdout: "", stderr: "当前环境不能断开系统 VPN\n")
+    }
+
+    public func startVPN(_ service: String) -> CtlResult {
+        _ = service
+        return CtlResult(code: 1, stdout: "", stderr: "当前环境不能连接系统 VPN\n")
+    }
+
+    public func openURL(_ url: String) -> CtlResult {
+        _ = url
+        return CtlResult(code: 1, stdout: "", stderr: "当前环境不能打开地址\n")
+    }
 }
 
 public final class EmptyNative: NativeControlling {
@@ -1024,6 +1047,44 @@ public final class DarwinNativeControl: NativeControlling {
 
     public func openBundle(_ bundleID: String) -> CtlResult {
         let output = runProgram("/usr/bin/open", ["-b", bundleID])
+        return CtlResult(code: 0, stdout: output, stderr: "")
+    }
+
+    public func vpnServices() -> [VPNService] {
+        VPNServiceList.parse(runProgram("/usr/sbin/scutil", VPNControl.listArguments()))
+    }
+
+    public func stopVPN(_ service: String) -> CtlResult {
+        vpnCommand(VPNControl.stopArguments(service), denied: "断开系统 VPN 没有权限。")
+    }
+
+    public func startVPN(_ service: String) -> CtlResult {
+        vpnCommand(VPNControl.startArguments(service), denied: "连接系统 VPN 没有权限。")
+    }
+
+    public func openURL(_ url: String) -> CtlResult {
+        if forbidSwitch {
+            return CtlResult(code: 126, stdout: "", stderr: "forbidden: activate blocked by HUANXIAN_FORBID_SWITCH\n")
+        }
+        guard url == ShadowrocketVPN.disconnectURL else {
+            return CtlResult(code: 1, stdout: "", stderr: "不打开这个地址\n")
+        }
+        let output = runProgram("/usr/bin/open", [url])
+        return CtlResult(code: 0, stdout: output, stderr: "")
+    }
+
+    private func vpnCommand(_ args: [String], denied: String) -> CtlResult {
+        if forbidSwitch {
+            return CtlResult(code: 126, stdout: "", stderr: "forbidden: activate blocked by HUANXIAN_FORBID_SWITCH\n")
+        }
+        guard args.count >= 3, VPNControl.isSafe(args[2]) else {
+            return CtlResult(code: 1, stdout: "", stderr: "系统 VPN 服务名无效\n")
+        }
+        let output = runProgram("/usr/sbin/scutil", args)
+        let lower = output.lowercased()
+        if lower.contains("permission") || lower.contains("not permitted") || lower.contains("not authorized") {
+            return CtlResult(code: 1, stdout: "", stderr: "\(denied)\(output)\n")
+        }
         return CtlResult(code: 0, stdout: output, stderr: "")
     }
 
