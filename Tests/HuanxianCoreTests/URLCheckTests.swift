@@ -4,7 +4,8 @@ import XCTest
 final class URLCheckTests: XCTestCase {
     func testPresetsAndCustomAddressesStayOutOfAutomaticScores() {
         XCTAssertEqual(URLCheckCatalog.presets.map(\.title), ["Google", "YouTube", "GitHub", "Telegram 官网", "Telegram 网页版"])
-        XCTAssertFalse(CheckCatalog.throughProxy.contains { $0.url.contains("telegram") })
+        XCTAssertTrue(CheckCatalog.throughProxy.contains { $0.url == "https://api.telegram.org" })
+        XCTAssertFalse(CheckCatalog.throughProxy.contains { $0.url.contains("example.com") })
         XCTAssertTrue(URLCheckCatalog.notice.contains("不计入自动换线"))
         XCTAssertTrue(URLCheckCatalog.notice.contains("MTProto"))
         let board = URLCheckBoard.standard

@@ -78,8 +78,9 @@ vpn_ctl 兼容模式没有单独的 activate：换线把 activate 映射成原�
 
 自动换线默认开启。每条已启用线路通过自己的本机代理端口检测这些地址，单次超时 5 秒。200、204 和 3xx 算通：
 
-- Google `https://www.google.com/generate_204`、YouTube `https://www.youtube.com/generate_204`、GitHub `https://github.com` 与 `https://api.github.com`，各 25 分。GitHub 两个地址按通过比例计分。
-- AI 组 25 分，按通过比例：ChatGPT、Claude、Grok、Gemini、Cursor 官网和 `https://api2.cursor.sh`。
+- Telegram `https://api.telegram.org` 与 `https://web.telegram.org`，共 50 分，两个都通才得分。200、204 和 302 都算通。只断 Telegram 时这条线路是 50 分，低于 60，连续 3 次就会换线。
+- Google `https://www.google.com/generate_204`、YouTube `https://www.youtube.com/generate_204`、GitHub `https://github.com` 与 `https://api.github.com`，各 12.5 分。GitHub 两个地址按通过比例计分。
+- AI 组 12.5 分，按通过比例：ChatGPT、Claude、Grok、Gemini、Cursor 官网和 `https://api2.cursor.sh`。
 - 另外直连 `https://www.baidu.com`，不走代理，用来判断本地网络。本地网络断时只提示，不切换。
 
 100 分是通，60 到 99 分是部分通，低于 60 分是断。同分先看平均延迟，再按 mihomo、小火箭、极连云。

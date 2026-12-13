@@ -16,12 +16,40 @@ final class HealthTests: XCTestCase {
         var sites = all(up: true)
         sites[0] = SiteOutcome(id: "google", group: .google, up: false, latencyMs: nil)
         let partial = ScoreRules.card(key: LineKey(clientID: "clash"), label: "mihomo", clientLabel: "mihomo", sites: sites, at: Date())
-        XCTAssertEqual(partial.score, 75)
+        XCTAssertEqual(partial.score, 88)
         XCTAssertEqual(partial.band, "部分通")
         let down = ScoreRules.card(key: LineKey(clientID: "clash"), label: "mihomo", clientLabel: "mihomo", sites: all(up: false), at: Date())
         XCTAssertEqual(down.score, 0)
         XCTAssertEqual(down.band, "断")
-        XCTAssertEqual(CheckCatalog.throughProxy.count, 10)
+        XCTAssertEqual(CheckCatalog.throughProxy.count, 12)
+        XCTAssertEqual(CheckCatalog.throughProxy.filter { $0.group == .telegram }.map(\.id), ["telegram-api", "telegram-web"])
+    }
+
+    func testTelegramDownScoresFiftyAndSwitchesAfterThreeFailures() {
+        var sites = all(up: true)
+        for index in sites.indices where sites[index].group == .telegram {
+            sites[index] = SiteOutcome(id: sites[index].id, group: .telegram, up: false, latencyMs: nil, status: nil)
+        }
+        let broken = ScoreRules.card(key: LineKey(clientID: "clash"), label: "mihomo", clientLabel: "mihomo", sites: sites, at: Date())
+        XCTAssertEqual(broken.score, 50)
+        XCTAssertEqual(broken.band, "断")
+        XCTAssertLessThan(broken.score, HealthConfig.standard.downScore)
+        let redirected = SiteSample(
+            target: CheckTarget(id: "telegram-web", group: .telegram, url: "https://web.telegram.org"),
+            status: 302,
+            latencyMs: 40,
+            error: nil
+        )
+        XCTAssertTrue(redirected.outcome.up)
+        XCTAssertEqual(redirected.outcome.status, 302)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let backup = card("shadowrocket", score: 100, latency: 40)
+        let action = HealthPolicy.decide(input(now: now, current: broken, backups: [backup], history: [broken, broken, broken]))
+        guard case .switchTo(let key, let reason) = action else { return XCTFail("\(action)") }
+        XCTAssertEqual(key.clientID, "shadowrocket")
+        XCTAssertTrue(reason.contains("Telegram"))
+        let once = HealthPolicy.decide(input(now: now, current: broken, backups: [backup], history: [broken]))
+        guard case .hold = once else { return XCTFail("\(once)") }
     }
 
     func testTieBreakPrefersLowerLatencyThenMihomo() {

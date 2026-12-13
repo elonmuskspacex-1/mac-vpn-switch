@@ -5,6 +5,7 @@ public enum SiteGroup: String, Codable, Equatable, CaseIterable {
     case youtube
     case github
     case ai
+    case telegram
     case local
 }
 
@@ -33,6 +34,8 @@ public enum CheckCatalog {
         CheckTarget(id: "gemini", group: .ai, url: "https://gemini.google.com"),
         CheckTarget(id: "cursor", group: .ai, url: "https://cursor.com"),
         CheckTarget(id: "cursor-api", group: .ai, url: "https://api2.cursor.sh"),
+        CheckTarget(id: "telegram-api", group: .telegram, url: "https://api.telegram.org"),
+        CheckTarget(id: "telegram-web", group: .telegram, url: "https://web.telegram.org"),
     ]
 
     public static let localNetwork = CheckTarget(id: "baidu", group: .local, url: "https://www.baidu.com")
@@ -138,15 +141,20 @@ public enum ScoreRules {
         let youtube = sites.filter { $0.group == .youtube }
         let github = sites.filter { $0.group == .github }
         let ai = sites.filter { $0.group == .ai }
+        let telegram = sites.filter { $0.group == .telegram }
         let googleUp = !google.isEmpty && google.allSatisfy(\.up)
         let youtubeUp = !youtube.isEmpty && youtube.allSatisfy(\.up)
         let githubUp = github.filter(\.up).count
         let aiUp = ai.filter(\.up).count
+        let telegramUp = !telegram.isEmpty && telegram.allSatisfy(\.up)
         var score = 0.0
-        if googleUp { score += 25 }
-        if youtubeUp { score += 25 }
-        if !github.isEmpty { score += 25.0 * Double(githubUp) / Double(github.count) }
-        if !ai.isEmpty { score += 25.0 * Double(aiUp) / Double(ai.count) }
+        // Telegram is half the score. The other four groups share the remaining half.
+        // Telegram alone being down is 50, below the 60-point switch line.
+        if telegramUp { score += 50 }
+        if googleUp { score += 12.5 }
+        if youtubeUp { score += 12.5 }
+        if !github.isEmpty { score += 12.5 * Double(githubUp) / Double(github.count) }
+        if !ai.isEmpty { score += 12.5 * Double(aiUp) / Double(ai.count) }
         let rounded = Int(score.rounded())
         let latencies = sites.compactMap { $0.up ? $0.latencyMs : nil }
         let average = latencies.isEmpty ? nil : Int((Double(latencies.reduce(0, +)) / Double(latencies.count)).rounded())
@@ -289,6 +297,7 @@ public enum HealthPolicy {
         let googleStrike = strikesReady && recent.allSatisfy { !$0.googleUp }
         let youtubeStrike = strikesReady && recent.allSatisfy { !$0.youtubeUp }
         let aiStrike = strikesReady && recent.allSatisfy { $0.aiTotal > 0 && $0.aiUp == 0 }
+        let telegramStrike = strikesReady && recent.allSatisfy(Self.telegramDown)
         let held = input.manualHoldUntil.map { input.now < $0 } ?? false
         let pinned = input.pinnedKey == current.key
         let protectedChoice = held || pinned
@@ -311,13 +320,13 @@ public enum HealthPolicy {
         if let last = input.lastAutoSwitchAt, input.now.timeIntervalSince(last) < config.minSwitchGap {
             return .hold("距离上次自动切换还不到 3 分钟")
         }
-        let mustLeave = scoreStrike || googleStrike || youtubeStrike || aiStrike
+        let mustLeave = scoreStrike || googleStrike || youtubeStrike || aiStrike || telegramStrike
         if mustLeave {
             guard let best else { return .retestSoon("当前线路不行，还没有备用评分") }
-            if protectedChoice && !downNow && !scoreStrike {
+            if protectedChoice && !downNow && !scoreStrike && !telegramStrike {
                 return .hold("手动选择尚未到期，当前线路还没到断开")
             }
-            return .switchTo(best.key, reason(scoreStrike: scoreStrike, google: googleStrike, youtube: youtubeStrike, ai: aiStrike, best: best))
+            return .switchTo(best.key, reason(scoreStrike: scoreStrike, google: googleStrike, youtube: youtubeStrike, ai: aiStrike, telegram: telegramStrike, best: best))
         }
         if gapLongEnough && !protectedChoice, let best {
             return .switchTo(best.key, "当前线路比\(best.label)低了 \(best.score - current.score) 分，并已持续 2 分钟")
@@ -344,12 +353,18 @@ public enum HealthPolicy {
         return elapsed >= (isCurrent ? config.currentInterval : config.backupInterval)
     }
 
-    private static func reason(scoreStrike: Bool, google: Bool, youtube: Bool, ai: Bool, best: Scorecard) -> String {
+    private static func telegramDown(_ card: Scorecard) -> Bool {
+        let rows = card.sites.filter { $0.group == .telegram }
+        return !rows.isEmpty && rows.allSatisfy { !$0.up }
+    }
+
+    private static func reason(scoreStrike: Bool, google: Bool, youtube: Bool, ai: Bool, telegram: Bool, best: Scorecard) -> String {
         var parts: [String] = []
         if scoreStrike { parts.append("连续 3 次低于 60 分") }
         if google { parts.append("Google 连续 3 次不通") }
         if youtube { parts.append("YouTube 连续 3 次不通") }
         if ai { parts.append("AI 组连续 3 次全不通") }
+        if telegram { parts.append("Telegram 连续 3 次不通") }
         let why = parts.isEmpty ? "需要换线" : parts.joined(separator: "，")
         return "\(why)，改走\(best.label)（\(best.score) 分）"
     }
