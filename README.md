@@ -33,3 +33,9 @@ make detect
 - 不内置节点、不内置订阅链接
 - 不替代小火箭或 Clash 本体
 - 极连云没有控制器时，脚本只能拉起 App，不能按名换节点
+
+## 许可
+
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
+本仓库使用 MIT + NO CLAUDE License（`MITNC-1.0`，SPDX: `LicenseRef-MITNC-1.0`），详见 [LICENSE](LICENSE)。
