@@ -159,7 +159,8 @@ final class HomeBoardTests: XCTestCase {
             autoSwitch: false, autoTun: false, autoManage: false, apiEnabled: false, apiPort: 12721,
             apiMessage: "", hotkeyEnabled: false, launchAtLogin: false, externalAIEnabled: false,
             externalAIEndpoint: "", cooldownRemainingSeconds: 0, consecutiveDown: 0, detectIntervalSeconds: 20,
-            lines: [], lastOutput: "", autoExplanation: "", detail: ""
+            lines: [], lastOutput: "", autoExplanation: "", detail: "",
+            version: AppVersion.short, build: AppVersion.build
         ), report: sampleReport(label: nil)).rows.count, 0)
     }
 
@@ -264,7 +265,9 @@ private func sampleSnapshot() -> AppSnapshot {
         ],
         lastOutput: "",
         autoExplanation: "",
-        detail: ""
+        detail: "",
+        version: AppVersion.short,
+        build: AppVersion.build
     )
 }
 

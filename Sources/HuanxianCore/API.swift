@@ -129,6 +129,8 @@ public struct AppSnapshot: Codable, Equatable {
     public var lastOutput: String
     public var autoExplanation: String
     public var detail: String
+    public var version: String
+    public var build: String
 }
 
 public struct SwitchAttempt: Codable, Equatable {

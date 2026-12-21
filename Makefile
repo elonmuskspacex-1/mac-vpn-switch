@@ -16,6 +16,7 @@ app: build
 	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
 	cp $(BIN) "$(APP)/Contents/MacOS/huanxian"
 	cp Info.plist "$(APP)/Contents/Info.plist"
+	python3 scripts/stamp-version.py "$(APP)/Contents/Info.plist"
 	cp Resources/AppIcon.icns "$(APP)/Contents/Resources/AppIcon.icns"
 	if [ "$$(uname)" = "Darwin" ]; then codesign --force --deep --sign - "$(APP)"; fi
 

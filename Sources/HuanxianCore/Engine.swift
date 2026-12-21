@@ -1850,7 +1850,9 @@ public final class Engine {
             lines: lines,
             lastOutput: lastOutput,
             autoExplanation: explainUnlocked(),
-            detail: live.note.isEmpty ? (summary.conflict ? summary.detail : "") : live.note
+            detail: live.note.isEmpty ? (summary.conflict ? summary.detail : "") : live.note,
+            version: AppVersion.short,
+            build: AppVersion.build
         )
     }
 

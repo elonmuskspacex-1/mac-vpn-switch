@@ -86,6 +86,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private let launchLabel = NSTextField(wrappingLabelWithString: "")
     private let hotkeyLabel = NSTextField(wrappingLabelWithString: "")
     private let externalLabel = NSTextField(wrappingLabelWithString: "")
+    private let versionLabel = NSTextField(labelWithString: AppVersion.display)
     private let linePicker = NSPopUpButton()
     private let editID = NSTextField(string: "")
     private let editName = NSTextField(string: "")
@@ -372,7 +373,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         footer.spacing = 12
         footer.alignment = .centerY
         footer.translatesAutoresizingMaskIntoConstraints = false
-        for view in [actions, header, listBox, footer] {
+        versionLabel.font = .systemFont(ofSize: 11)
+        versionLabel.textColor = .secondaryLabelColor
+        versionLabel.translatesAutoresizingMaskIntoConstraints = false
+        for view in [actions, header, listBox, footer, versionLabel] {
             content.addSubview(view)
         }
         let inset = CGFloat(HomeColumn.inset)
@@ -393,7 +397,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             footer.leadingAnchor.constraint(equalTo: actions.leadingAnchor),
             footer.trailingAnchor.constraint(equalTo: actions.trailingAnchor),
             footer.topAnchor.constraint(equalTo: listBox.bottomAnchor, constant: 12),
-            footer.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -inset),
+            versionLabel.leadingAnchor.constraint(equalTo: actions.leadingAnchor),
+            versionLabel.topAnchor.constraint(equalTo: footer.bottomAnchor, constant: 6),
+            versionLabel.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -inset),
             document.leadingAnchor.constraint(equalTo: scroller.contentView.leadingAnchor),
             document.trailingAnchor.constraint(equalTo: scroller.contentView.trailingAnchor),
             document.topAnchor.constraint(equalTo: scroller.contentView.topAnchor),
@@ -495,6 +501,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         ))
         widen(clientNoteLabel, width: 590)
         stack.addArrangedSubview(clientNoteLabel)
+        stack.addArrangedSubview(section("版本"))
+        stack.addArrangedSubview(NSTextField(labelWithString: AppVersion.display))
         stack.addArrangedSubview(section("本机"))
         stack.addArrangedSubview(launchBox)
         widen(launchLabel, width: 590)

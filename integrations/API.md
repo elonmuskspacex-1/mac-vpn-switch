@@ -62,6 +62,8 @@ Authorization: Bearer <令牌>
   "autoSwitch": false,
   "apiEnabled": true,
   "apiPort": 12721,
+  "version": "0.3.0",
+  "build": "3",
   "cooldownRemainingSeconds": 0,
   "lines": [
     {"id": "shadowrocket", "label": "小火箭", "port": 1082, "active": false, "latencyMs": 40, "reachable": true}
