@@ -924,9 +924,7 @@ public final class DarwinNativeControl: NativeControlling {
     }
 
     public func readSystem() -> SystemView {
-        let services = NetworksetupText.services(from: run(["-listallnetworkservices"]))
-        let service = services.first ?? "Wi-Fi"
-        let chosen = enabledService(from: services) ?? service
+        let chosen = chosenService()
         let web = run(["-getwebproxy", chosen])
         let secure = run(["-getsecurewebproxy", chosen])
         let socks = run(["-getsocksfirewallproxy", chosen])
@@ -967,23 +965,31 @@ public final class DarwinNativeControl: NativeControlling {
         return view
     }
 
-    private func enabledService(from services: [String]) -> String? {
-        for service in services {
-            let web = run(["-getwebproxy", service])
-            let secure = run(["-getsecurewebproxy", service])
-            let socks = run(["-getsocksfirewallproxy", service])
-            if NetworksetupText.enabled(from: web) || NetworksetupText.enabled(from: secure) || NetworksetupText.enabled(from: socks) {
-                return service
-            }
+    /// One resolution for read, write, and rollback. Never the first item of `-listallnetworkservices`.
+    private func chosenService() -> String {
+        let order = NetworkServicePick.order(from: run(["-listnetworkserviceorder"]))
+        let primary = NetworkServicePick.primary(from: scutilState())
+        let ipv4 = NetworkServicePick.ipv4Devices(from: runProgram("/sbin/ifconfig", ["-a"]))
+        if let chosen = NetworkServicePick.choose(primary: primary, order: order, ipv4Devices: ipv4) {
+            return chosen
         }
-        return nil
+        return "Wi-Fi"
+    }
+
+    private func scutilState() -> String {
+        let result = ChildProcess.run(
+            executable: "/bin/sh",
+            arguments: ["-c", "printf 'show State:/Network/Global/IPv4\\n' | /usr/sbin/scutil"],
+            timeout: 8
+        )
+        return result.stdoutText + result.stderrText
     }
 
     public func setProxy(port: Int, kind: ProxyProtocol) -> CtlResult {
         if forbidSwitch {
             return CtlResult(code: 126, stdout: "", stderr: "forbidden: activate blocked by HUANXIAN_FORBID_SWITCH\n")
         }
-        let service = NetworksetupText.services(from: run(["-listallnetworkservices"])).first ?? "Wi-Fi"
+        let service = chosenService()
         let backup = readBackup(service)
         var text = ""
         for command in ProxyPlan.applyCommands(service: service, port: port, kind: kind) {
@@ -1006,18 +1012,19 @@ public final class DarwinNativeControl: NativeControlling {
             for command in ProxyPlan.restoreCommands(service: service, saved: backup) {
                 restored += run(command)
             }
-            return CtlResult(code: 1, stdout: "", stderr: "系统代理读回和要设置的不一致，已尝试恢复原来的代理。\n\(text)\n\(restored)")
+            return CtlResult(code: 1, stdout: "", stderr: "系统代理读回和要设置的不一致，写入的网络服务是 \(service)。已尝试恢复原来的代理。\n\(text)\n\(restored)")
         }
-        if let live = ScutilProxyText.read(runProgram("/usr/sbin/scutil", ["--proxy"])),
-           !ProxyPlan.matches(system: live, port: port, kind: kind) {
+        let liveText = runProgram("/usr/sbin/scutil", ["--proxy"])
+        let live = ScutilProxyText.read(liveText)
+        if live == nil || !ProxyPlan.matches(system: live ?? SystemView(), port: port, kind: kind) {
             var restored = ""
             for command in ProxyPlan.restoreCommands(service: service, saved: backup) {
                 restored += run(command)
             }
-            let now = StatusText.systemProxy(live)
-            return CtlResult(code: 1, stdout: "", stderr: "scutil 读回是 \(now.isEmpty ? "另一组代理" : now)，不是 127.0.0.1:\(port)。已尝试恢复原来的代理。\n\(restored)")
+            let detail = NetworkServicePick.readbackFailure(live: live, port: port, service: service)
+            return CtlResult(code: 1, stdout: "", stderr: "\(detail)已尝试恢复原来的代理。\n\(restored)")
         }
-        return CtlResult(code: 0, stdout: "proxy 127.0.0.1:\(port)\n", stderr: text)
+        return CtlResult(code: 0, stdout: "proxy 127.0.0.1:\(port) 服务 \(service)\n", stderr: text)
     }
 
     private func readBackup(_ service: String) -> ProxyBackup {

@@ -255,8 +255,10 @@ public enum SwitchCheck {
         let sawProxy = system.httpEnabled || system.httpsEnabled || system.socksEnabled
         if sawProxy && !ProxyPlan.matches(system: system, port: port, kind: kind) {
             let now = StatusText.systemProxy(system)
-            let shown = now.isEmpty ? "另一组代理" : now
-            return .failed("系统代理读回是 \(shown)，不是 127.0.0.1:\(port)。没有把它当成切换成功。")
+            if now.isEmpty {
+                return .failed("系统代理未开启（空），不是 127.0.0.1:\(port)。没有把它当成切换成功。")
+            }
+            return .failed("系统代理读回是 \(now)，不是 127.0.0.1:\(port)。没有把它当成切换成功。")
         }
         if !exclusiveNote.isEmpty {
             return .partial(exclusiveNote)
