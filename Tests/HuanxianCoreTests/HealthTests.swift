@@ -16,7 +16,7 @@ final class HealthTests: XCTestCase {
         var sites = all(up: true)
         sites[0] = SiteOutcome(id: "google", group: .google, up: false, latencyMs: nil)
         let partial = ScoreRules.card(key: LineKey(clientID: "clash"), label: "mihomo", clientLabel: "mihomo", sites: sites, at: Date())
-        XCTAssertEqual(partial.score, 88)
+        XCTAssertEqual(partial.score, 92)
         XCTAssertEqual(partial.band, "部分通")
         let down = ScoreRules.card(key: LineKey(clientID: "clash"), label: "mihomo", clientLabel: "mihomo", sites: all(up: false), at: Date())
         XCTAssertEqual(down.score, 0)
@@ -31,9 +31,9 @@ final class HealthTests: XCTestCase {
             sites[index] = SiteOutcome(id: sites[index].id, group: .telegram, up: false, latencyMs: nil, status: nil)
         }
         let broken = ScoreRules.card(key: LineKey(clientID: "clash"), label: "mihomo", clientLabel: "mihomo", sites: sites, at: Date())
-        XCTAssertEqual(broken.score, 50)
-        XCTAssertEqual(broken.band, "断")
-        XCTAssertLessThan(broken.score, HealthConfig.standard.downScore)
+        XCTAssertEqual(broken.score, 92)
+        XCTAssertEqual(broken.band, "部分通")
+        XCTAssertGreaterThanOrEqual(broken.score, HealthConfig.standard.downScore)
         let redirected = SiteSample(
             target: CheckTarget(id: "telegram-web", group: .telegram, url: "https://web.telegram.org"),
             status: 302,
@@ -45,9 +45,7 @@ final class HealthTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let backup = card("shadowrocket", score: 100, latency: 40)
         let action = HealthPolicy.decide(input(now: now, current: broken, backups: [backup], history: [broken, broken, broken]))
-        guard case .switchTo(let key, let reason) = action else { return XCTFail("\(action)") }
-        XCTAssertEqual(key.clientID, "shadowrocket")
-        XCTAssertTrue(reason.contains("Telegram"))
+        guard case .hold = action else { return XCTFail("\(action)") }
         let once = HealthPolicy.decide(input(now: now, current: broken, backups: [backup], history: [broken]))
         guard case .hold = once else { return XCTFail("\(once)") }
     }
@@ -70,7 +68,7 @@ final class HealthTests: XCTestCase {
         let action = HealthPolicy.decide(input(now: now, current: bad, backups: [good], history: history))
         guard case .switchTo(let key, let reason) = action else { return XCTFail("\(action)") }
         XCTAssertEqual(key.clientID, "shadowrocket")
-        XCTAssertTrue(reason.contains("60"))
+        XCTAssertTrue(reason.contains("5 个目标"))
         let offline = HealthPolicy.decide(input(now: now, current: bad, backups: [good], history: history, local: false))
         guard case .notify(let text) = offline else { return XCTFail("\(offline)") }
         XCTAssertTrue(text.contains("本地网络"))

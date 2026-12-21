@@ -169,6 +169,20 @@ public struct ImportPreviewEnvelope: Codable, Equatable {
     public var message: String
 }
 
+public struct ModeEnvelope: Codable, Equatable {
+    public var ok: Bool
+    public var mode: String
+    public var title: String
+}
+
+public struct SnoozeEnvelope: Codable, Equatable {
+    public var ok: Bool
+    public var active: Bool
+    public var remainingSeconds: Int
+    public var switchedAway: Bool
+    public var message: String
+}
+
 public struct PlainMessage: Codable, Equatable {
     public var ok: Bool
     public var message: String
@@ -269,6 +283,28 @@ public enum APIRouter {
                 return .message(400, error: "bad_request", message: "需要 client 或 enabled=false")
             }
             return .json(200, engine.snapshot())
+        case ("GET", "/v1/mode"):
+            return .json(200, ModeEnvelope(ok: true, mode: engine.switchMode().rawValue, title: engine.switchMode().title))
+        case ("POST", "/v1/mode"):
+            guard let raw = jsonString(request.body, key: "mode"), let mode = SwitchMode(rawValue: raw) else {
+                return .message(400, error: "bad_request", message: "mode 需要是 steady、standard、fast 或 smart")
+            }
+            _ = engine.setSwitchMode(mode)
+            return .json(200, ModeEnvelope(ok: true, mode: mode.rawValue, title: mode.title))
+        case ("GET", "/v1/shadowrocket/snooze"):
+            let state = engine.snoozeStatus()
+            return .json(200, SnoozeEnvelope(ok: true, active: state.active, remainingSeconds: state.remainingSeconds(now: Date()), switchedAway: state.switchedAway, message: ""))
+        case ("POST", "/v1/shadowrocket/snooze"):
+            guard let minutes = jsonInt(request.body, key: "minutes") else {
+                return .message(400, error: "bad_request", message: "需要 minutes")
+            }
+            let message = engine.startSnooze(minutes: minutes)
+            let state = engine.snoozeStatus()
+            return .json(message.contains("禁止") ? 403 : 200, SnoozeEnvelope(ok: state.active, active: state.active, remainingSeconds: state.remainingSeconds(now: Date()), switchedAway: state.switchedAway, message: message))
+        case ("POST", "/v1/shadowrocket/snooze/cancel"):
+            let message = engine.cancelSnooze()
+            let state = engine.snoozeStatus()
+            return .json(message.contains("禁止") ? 403 : 200, SnoozeEnvelope(ok: !message.contains("禁止"), active: state.active, remainingSeconds: state.remainingSeconds(now: Date()), switchedAway: state.switchedAway, message: message))
         case ("POST", "/v1/auto"):
             guard let enabled = jsonBool(request.body, key: "enabled") else {
                 return .message(400, error: "bad_request", message: "需要 enabled")
@@ -376,6 +412,12 @@ public enum APIRouter {
 
     private static func jsonBool(_ body: Data, key: String) -> Bool? {
         jsonObject(body)?[key] as? Bool
+    }
+
+    private static func jsonInt(_ body: Data, key: String) -> Int? {
+        if let value = jsonObject(body)?[key] as? Int { return value }
+        if let value = jsonObject(body)?[key] as? Double { return Int(value) }
+        return nil
     }
 
     private static func jsonStringArray(_ body: Data, key: String) -> [String]? {

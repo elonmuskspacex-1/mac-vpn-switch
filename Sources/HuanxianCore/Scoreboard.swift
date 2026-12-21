@@ -155,7 +155,7 @@ public enum ScoreRules {
         if youtubeUp { score += 12.5 }
         if !github.isEmpty { score += 12.5 * Double(githubUp) / Double(github.count) }
         if !ai.isEmpty { score += 12.5 * Double(aiUp) / Double(ai.count) }
-        let rounded = Int(score.rounded())
+        let rounded = sites.isEmpty ? Int(score.rounded()) : TargetBoard.score(up: TargetBoard.upCount(sites))
         let latencies = sites.compactMap { $0.up ? $0.latencyMs : nil }
         let average = latencies.isEmpty ? nil : Int((Double(latencies.reduce(0, +)) / Double(latencies.count)).rounded())
         return Scorecard(
@@ -253,6 +253,9 @@ public struct HealthInput: Equatable {
     public var pinnedKey: LineKey?
     public var gapSince: Date?
     public var slowed: Bool
+    public var mode: SwitchMode
+    public var avoidClient: String?
+    public var avoidUntil: Date?
 
     public init(
         now: Date,
@@ -266,7 +269,10 @@ public struct HealthInput: Equatable {
         manualHoldUntil: Date?,
         pinnedKey: LineKey?,
         gapSince: Date?,
-        slowed: Bool
+        slowed: Bool,
+        mode: SwitchMode = .standard,
+        avoidClient: String? = nil,
+        avoidUntil: Date? = nil
     ) {
         self.now = now
         self.autoEnabled = autoEnabled
@@ -280,6 +286,9 @@ public struct HealthInput: Equatable {
         self.pinnedKey = pinnedKey
         self.gapSince = gapSince
         self.slowed = slowed
+        self.mode = mode
+        self.avoidClient = avoidClient
+        self.avoidUntil = avoidUntil
     }
 }
 
@@ -290,14 +299,11 @@ public enum HealthPolicy {
         guard let current = input.current else { return .retestSoon("还没有当前线路的评分") }
         let ranked = ScoreRules.rank(input.backups.filter { $0.key != current.key })
         let best = ranked.first
-        let recent = Array(input.currentHistory.suffix(config.strikeCount))
-        let downNow = current.score < config.downScore
-        let strikesReady = recent.count >= config.strikeCount
-        let scoreStrike = strikesReady && recent.allSatisfy { $0.score < config.downScore }
-        let googleStrike = strikesReady && recent.allSatisfy { !$0.googleUp }
-        let youtubeStrike = strikesReady && recent.allSatisfy { !$0.youtubeUp }
-        let aiStrike = strikesReady && recent.allSatisfy { $0.aiTotal > 0 && $0.aiUp == 0 }
-        let telegramStrike = strikesReady && recent.allSatisfy(Self.telegramDown)
+        let plan = SwitchModePlan.plan(mode: input.mode, card: current)
+        let recent = Array(input.currentHistory.suffix(plan.strikes))
+        let downNow = TargetBoard.failed(current)
+        let strikesReady = recent.count >= plan.strikes
+        let scoreStrike = strikesReady && recent.allSatisfy { TargetBoard.failed($0) }
         let held = input.manualHoldUntil.map { input.now < $0 } ?? false
         let pinned = input.pinnedKey == current.key
         let protectedChoice = held || pinned
@@ -306,29 +312,42 @@ public enum HealthPolicy {
             gapLongEnough = input.now.timeIntervalSince(since) >= config.gapSeconds
         }
         let allCandidates = [current] + input.backups
-        let anyUsable = allCandidates.contains { $0.score >= config.downScore }
+        let anyUsable = allCandidates.contains { !TargetBoard.failed($0) }
         if !anyUsable {
             return .retestSoon("线路都不通，本地网络正常，每分钟重测")
         }
+        let usableBackups = ranked.filter { backup in
+            guard !TargetBoard.failed(backup) else { return false }
+            if input.mode == .smart, let avoid = input.avoidClient, let until = input.avoidUntil, input.now < until, backup.key.clientID == avoid {
+                return ranked.contains { $0.key.clientID != avoid && !TargetBoard.failed($0) }
+            }
+            return true
+        }
+        let chosen = usableBackups.first
         let burst = input.autoSwitchTimes.filter { input.now.timeIntervalSince($0) <= config.burstWindow }.count
         if burst >= config.burstLimit {
-            if let best, ScoreRules.better(best, current) {
+            if let best = chosen, ScoreRules.better(best, current) {
                 return .switchTo(best.key, "10 分钟内已自动切换 \(burst) 次，全量重测后改走目前分数最高的\(best.label)")
             }
             return .retestSoon("10 分钟内切换已达 \(burst) 次，检测间隔放慢到 2 分钟")
         }
-        if let last = input.lastAutoSwitchAt, input.now.timeIntervalSince(last) < config.minSwitchGap {
-            return .hold("距离上次自动切换还不到 3 分钟")
+        let smartCooling = input.mode == .smart && !TargetBoard.allDown(current)
+        let gap = smartCooling ? max(config.minSwitchGap, 180) : config.minSwitchGap
+        if let last = input.lastAutoSwitchAt, input.now.timeIntervalSince(last) < gap {
+            if input.mode != .smart || input.now.timeIntervalSince(last) < 600 {
+                return .hold("距离上次自动切换还不到 3 分钟")
+            }
         }
-        let mustLeave = scoreStrike || googleStrike || youtubeStrike || aiStrike || telegramStrike
-        if mustLeave {
-            guard let best else { return .retestSoon("当前线路不行，还没有备用评分") }
-            if protectedChoice && !downNow && !scoreStrike && !telegramStrike {
+        if scoreStrike {
+            guard let best = chosen, clearlyBetter(best, than: current, smartPartial: input.mode == .smart && !TargetBoard.allDown(current)) else {
+                return .retestSoon("当前线路不行，备用线路也没有明显更好，先不切")
+            }
+            if protectedChoice && !downNow {
                 return .hold("手动选择尚未到期，当前线路还没到断开")
             }
-            return .switchTo(best.key, reason(scoreStrike: scoreStrike, google: googleStrike, youtube: youtubeStrike, ai: aiStrike, telegram: telegramStrike, best: best))
+            return .switchTo(best.key, "连续 \(plan.strikes) 次有至少 5 个目标不通，改走\(best.label)（\(best.score) 分）")
         }
-        if gapLongEnough && !protectedChoice, let best {
+        if gapLongEnough && !protectedChoice, let best = chosen, clearlyBetter(best, than: current, smartPartial: false) {
             return .switchTo(best.key, "当前线路比\(best.label)低了 \(best.score - current.score) 分，并已持续 2 分钟")
         }
         if protectedChoice && downNow {
@@ -344,29 +363,25 @@ public enum HealthPolicy {
         force: Bool,
         slowed: Bool,
         allDown: Bool,
-        config: HealthConfig = .standard
+        config: HealthConfig = .standard,
+        currentInterval: TimeInterval? = nil
     ) -> Bool {
         if force || lastCheck == nil { return true }
         let elapsed = now.timeIntervalSince(lastCheck ?? now)
         if allDown { return elapsed >= config.allDownInterval }
         if slowed { return elapsed >= config.slowInterval }
-        return elapsed >= (isCurrent ? config.currentInterval : config.backupInterval)
+        let currentGap = currentInterval ?? config.currentInterval
+        return elapsed >= (isCurrent ? currentGap : config.backupInterval)
     }
 
-    private static func telegramDown(_ card: Scorecard) -> Bool {
-        let rows = card.sites.filter { $0.group == .telegram }
-        return !rows.isEmpty && rows.allSatisfy { !$0.up }
-    }
-
-    private static func reason(scoreStrike: Bool, google: Bool, youtube: Bool, ai: Bool, telegram: Bool, best: Scorecard) -> String {
-        var parts: [String] = []
-        if scoreStrike { parts.append("连续 3 次低于 60 分") }
-        if google { parts.append("Google 连续 3 次不通") }
-        if youtube { parts.append("YouTube 连续 3 次不通") }
-        if ai { parts.append("AI 组连续 3 次全不通") }
-        if telegram { parts.append("Telegram 连续 3 次不通") }
-        let why = parts.isEmpty ? "需要换线" : parts.joined(separator: "，")
-        return "\(why)，改走\(best.label)（\(best.score) 分）"
+    private static func clearlyBetter(_ backup: Scorecard, than current: Scorecard, smartPartial: Bool) -> Bool {
+        guard !TargetBoard.failed(backup) else { return false }
+        let moreTargets = !backup.sites.isEmpty && !current.sites.isEmpty && TargetBoard.upCount(backup.sites) > TargetBoard.upCount(current.sites)
+        let higher = backup.score > current.score
+        if smartPartial {
+            return moreTargets || backup.score >= current.score + 25
+        }
+        return higher || moreTargets
     }
 }
 

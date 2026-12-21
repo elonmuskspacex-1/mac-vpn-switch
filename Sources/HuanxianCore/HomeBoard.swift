@@ -18,6 +18,7 @@ public enum HomeColumn {
     public static let detail = 84
     public static let power = 64
     public static let tun = 72
+    public static let snooze = 88
     public static let gap = 6
     public static let inset = 16
     public static let listPad = 4
@@ -26,8 +27,8 @@ public enum HomeColumn {
     public static let windowWidth = inset * 2
         + listPad * 2
         + rowPad * 2
-        + source + name + latency + speed + detail + power + tun
-        + gap * 8
+        + source + name + latency + speed + detail + power + tun + snooze
+        + gap * 9
     public static let columnTitles = ["来源", "名称", "延时", "下载速度"]
     public static let homeActions = ["测速", "刷新", "网址检测", "历史记录"]
     public static let homeToggles = ["自动换线", "自动 TUN", "自动管理客户端"]
@@ -123,6 +124,7 @@ public struct HomeLineRow: Equatable {
     public var powerEnabled: Bool
     public var tunOn: Bool
     public var detailTitle: String
+    public var snoozeTitle: String
 }
 
 public struct HomeLineSheet: Equatable {
@@ -174,7 +176,7 @@ public struct HomeDetail: Equatable {
 }
 
 public enum HomeBoard {
-    public static func page(snapshot: AppSnapshot, report: AnalysisReport, selectedID: String? = nil) -> HomePage {
+    public static func page(snapshot: AppSnapshot, report: AnalysisReport, selectedID: String? = nil, snoozeActive: Bool = false, snoozeRemaining: Int = 0) -> HomePage {
         let link = connectivity(snapshot)
         let active = snapshot.lines.first { $0.active }?.id
         let selected = snapshot.lines.contains { $0.id == selectedID } ? selectedID : active
@@ -188,7 +190,7 @@ public enum HomeBoard {
             ),
             actions: HomeColumn.homeActions,
             columnTitles: HomeColumn.columnTitles,
-            rows: snapshot.lines.sorted { $0.order < $1.order }.map { row($0, busy: snapshot.busy, selected: $0.id == selected) },
+            rows: snapshot.lines.sorted { $0.order < $1.order }.map { row($0, busy: snapshot.busy, selected: $0.id == selected, snoozeActive: snoozeActive, snoozeRemaining: snoozeRemaining) },
             toggles: HomeColumn.homeToggles,
             settingsTitle: HomeColumn.settingsTitle,
             includesAnalysisBody: false,
@@ -246,6 +248,13 @@ public enum HomeBoard {
     }
 
     /// Last manual download measurement. Unmeasured or failed stays empty.
+    public static func snoozeButton(active: Bool, remaining: Int) -> String {
+        guard active else { return "暂休" }
+        let minutes = remaining / 60
+        let seconds = remaining % 60
+        return String(format: "拉起 %d:%02d", minutes, seconds)
+    }
+
     public static func speedText(_ line: LineStatus) -> String {
         DownloadRate.format(line.downloadBytesPerSecond)
     }
@@ -340,7 +349,7 @@ public enum HomeBoard {
         return "未测"
     }
 
-    private static func row(_ line: LineStatus, busy: Bool, selected: Bool) -> HomeLineRow {
+    private static func row(_ line: LineStatus, busy: Bool, selected: Bool, snoozeActive: Bool = false, snoozeRemaining: Int = 0) -> HomeLineRow {
         HomeLineRow(
             id: line.id,
             source: source(of: line),
@@ -353,7 +362,8 @@ public enum HomeBoard {
             powerTitle: line.running == true ? "退出" : "启动",
             powerEnabled: !busy,
             tunOn: line.tunOn,
-            detailTitle: HomeColumn.detailEntry
+            detailTitle: HomeColumn.detailEntry,
+            snoozeTitle: selected && line.id == "shadowrocket" ? snoozeButton(active: snoozeActive, remaining: snoozeRemaining) : ""
         )
     }
 }

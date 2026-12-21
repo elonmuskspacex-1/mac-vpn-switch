@@ -162,6 +162,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             _ = self.engine.setAutoTun(on)
             self.render()
         }
+        windowController.onMode = { [weak self] mode in
+            guard let self else { return }
+            _ = self.engine.setSwitchMode(mode)
+            self.render()
+        }
+        windowController.onSnooze = { [weak self] minutes in
+            self?.engine.startSnooze(minutes: minutes) ?? ""
+        }
+        windowController.onCancelSnooze = { [weak self] in
+            self?.engine.cancelSnooze() ?? ""
+        }
         windowController.onAutoManage = { [weak self] on in
             guard let self else { return }
             self.windowController.clientNote = self.engine.setAutoManage(on)
@@ -321,6 +332,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshItem.target = self
         refreshItem.isEnabled = !snap.busy
         menu.addItem(refreshItem)
+        let modeMenu = NSMenuItem(title: "切换模式", action: nil, keyEquivalent: "")
+        let modeItems = NSMenu()
+        for mode in SwitchMode.allCases {
+            let item = NSMenuItem(title: mode.title, action: #selector(menuMode(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = engine.switchMode() == mode ? .on : .off
+            modeItems.addItem(item)
+        }
+        modeMenu.submenu = modeItems
+        menu.addItem(modeMenu)
         let auto = NSMenuItem(title: "自动换线", action: #selector(menuAuto), keyEquivalent: "")
         auto.target = self
         auto.state = snap.autoSwitch ? .on : .off
@@ -434,6 +456,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let snap = snap ?? engine.snapshot()
         applyTitle(snap)
         let shown = report ?? engine.ruleReport()
+        let snooze = engine.snoozeStatus()
+        windowController.snoozeActive = snooze.active
+        windowController.snoozeRemaining = snooze.remainingSeconds(now: Date())
+        windowController.modeTitle = engine.switchMode().title
         windowController.render(snap, report: shown, logs: engine.logsText(), tokenPath: engine.paths.token.path, monitorSummary: engine.monitorStatus().summary)
     }
 
@@ -604,6 +630,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func menuSpeed() { speedtest() }
     @objc private func menuRefresh() { refresh() }
+    @objc private func menuMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let mode = SwitchMode(rawValue: raw) else { return }
+        _ = engine.setSwitchMode(mode)
+        render()
+    }
+
     @objc private func menuAuto() {
         let on = !engine.snapshot().autoSwitch
         _ = engine.setAuto(on)

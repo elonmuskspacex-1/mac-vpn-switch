@@ -71,6 +71,11 @@ public final class Engine {
     private var lifeCancel = false
     private var downloadSpeeds: [String: Double] = [:]
     private var historyNotes: [HistoryNote] = []
+    private var snooze = ShadowrocketSnooze.idle
+    private var shadowrocketLeftAt: Date?
+    private var lastRescueAt: Date?
+    private var avoidClient: String?
+    private var avoidUntil: Date?
 
     public init(
         scripts: ScriptRunning,
@@ -135,6 +140,10 @@ public final class Engine {
             probes[sample.client] = sample
         }
         historyNotes = JSONLFile.load(HistoryNote.self, from: paths.history)
+        if let data = try? Data(contentsOf: paths.snooze),
+           let saved = try? JSONCoders.decoder().decode(ShadowrocketSnooze.self, from: data) {
+            snooze = saved
+        }
         if let data = try? Data(contentsOf: paths.speeds),
            let saved = try? JSONCoders.decoder().decode([String: Double].self, from: data) {
             downloadSpeeds = saved
@@ -891,8 +900,11 @@ public final class Engine {
     private func refreshHoldingOp(auto: Bool) -> (AppSnapshot, [AppEvent]) {
         var events: [AppEvent] = []
         events.append(contentsOf: detectAllHoldingOp())
+        events.append(contentsOf: advanceSnoozeHoldingOp())
+        events.append(contentsOf: smartRecoverHoldingOp(rescue: false))
         if sites != nil {
             events.append(contentsOf: runHealthHoldingOp())
+            events.append(contentsOf: smartRecoverHoldingOp(rescue: true))
         } else if auto && withLock({ manualPending == 0 && config.autoSwitchEnabled }) {
             events.append(contentsOf: autoHoldingOp())
         }
@@ -1468,6 +1480,10 @@ public final class Engine {
             } else if source != .detect {
                 manualHoldUntil = clock().addingTimeInterval(HealthConfig.standard.manualHold)
             }
+            if source != .auto, source != .detect, snooze.active, client != "shadowrocket" {
+                snooze.switchedAway = true
+                saveSnoozeUnlocked()
+            }
             let entry = appendLogUnlocked(
                 source: source,
                 from: from,
@@ -1951,6 +1967,140 @@ public final class Engine {
         saveStateUnlocked()
     }
 
+    public func setSwitchMode(_ mode: SwitchMode) -> AppSnapshot {
+        withLock {
+            config.switchMode = mode.rawValue
+            saveConfigUnlocked()
+            return snapshotUnlocked()
+        }
+    }
+
+    public func switchMode() -> SwitchMode {
+        withLock { SwitchMode.parse(config.switchMode) }
+    }
+
+    public func snoozeStatus() -> ShadowrocketSnooze {
+        withLock { snooze }
+    }
+
+    public func startSnooze(minutes: Int) -> String {
+        if env["HUANXIAN_FORBID_SWITCH"] == "1" { return "禁止切换" }
+        guard let minutes = SnoozePlan.minutes(minutes) else { return "暂休分钟数需要在 1 到 1440 之间" }
+        let service = native.vpnServices().first { $0.shadowrocket }?.id ?? "Shadowrocket"
+        let stopped = native.stopVPN(service)
+        if stopped.code == 126 { return "禁止切换" }
+        if stopped.code != 0 {
+            let detail = stopped.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            return detail.isEmpty ? "没能断开小火箭" : detail
+        }
+        withLock {
+            snooze = ShadowrocketSnooze(active: true, resumeAt: clock().addingTimeInterval(TimeInterval(minutes * 60)), minutes: minutes, switchedAway: false)
+            saveSnoozeUnlocked()
+            historyNotes.append(HistoryNote(at: clock(), clientID: "shadowrocket", title: "小火箭 暂休", detail: "\(minutes) 分钟后自动拉起"))
+            JSONLFile.save(historyNotes, to: paths.history)
+        }
+        return "小火箭已暂休 \(minutes) 分钟"
+    }
+
+    public func cancelSnooze() -> String {
+        if env["HUANXIAN_FORBID_SWITCH"] == "1" { return "禁止切换" }
+        let current = withLock { currentSummaryUnlocked().id }
+        let state = withLock { snooze }
+        guard state.active else { return "小火箭没有在暂休" }
+        withLock {
+            snooze = .idle
+            saveSnoozeUnlocked()
+        }
+        if SnoozePlan.shouldStart(snooze: state, currentClient: current) {
+            return startShadowrocketVPN()
+        }
+        withLock {
+            historyNotes.append(HistoryNote(at: clock(), clientID: "shadowrocket", title: "小火箭 暂休已取消", detail: "已经切到别的线路，没有抢回"))
+            JSONLFile.save(historyNotes, to: paths.history)
+        }
+        return "已取消暂休，没有抢回小火箭"
+    }
+
+    private func saveSnoozeUnlocked() {
+        guard let data = try? JSONCoders.encoder().encode(snooze) else { return }
+        FileStore.write(data, to: paths.snooze, mode: 0o600)
+    }
+
+    private func startShadowrocketVPN() -> String {
+        let service = native.vpnServices().first { $0.shadowrocket }?.id ?? "Shadowrocket"
+        let started = native.startVPN(service)
+        if started.code == 126 { return "禁止切换" }
+        if started.code != 0 {
+            let detail = started.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            return detail.isEmpty ? "没能拉起小火箭" : detail
+        }
+        return "已拉起小火箭"
+    }
+
+    private func advanceSnoozeHoldingOp() -> [AppEvent] {
+        let state = withLock { snooze }
+        guard state.active, let resumeAt = state.resumeAt, clock() >= resumeAt else { return [] }
+        let current = proxyClientID(system: withLock { lastSystem })
+        withLock {
+            snooze = .idle
+            saveSnoozeUnlocked()
+        }
+        if !SnoozePlan.shouldStart(snooze: state, currentClient: current) {
+            withLock {
+                historyNotes.append(HistoryNote(at: clock(), clientID: "shadowrocket", title: "小火箭 暂休结束", detail: "已经切到别的线路，没有抢回"))
+                JSONLFile.save(historyNotes, to: paths.history)
+            }
+            return [AppEvent(title: "换线", body: "小火箭暂休结束，已经切到别的线路，没有抢回。", key: "snooze")]
+        }
+        if env["HUANXIAN_FORBID_SWITCH"] == "1" { return [] }
+        let text = startShadowrocketVPN()
+        withLock { forceSiteCheck = true }
+        return [AppEvent(title: "换线", body: text, key: "snooze")]
+    }
+
+    private func smartRecoverHoldingOp(rescue: Bool) -> [AppEvent] {
+        guard withLock({ SwitchMode.parse(config.switchMode) == .smart }) else { return [] }
+        if env["HUANXIAN_FORBID_SWITCH"] == "1" { return [] }
+        let now = clock()
+        let retry = withLock { TimeInterval(config.shadowrocketRetryMinutes * 60) }
+        if rescue {
+            let cards = withLock { latestCardsUnlocked() }
+            let allDead = !cards.isEmpty && cards.allSatisfy { TargetBoard.failed($0) }
+            let cooling = withLock { lastRescueAt.map { now.timeIntervalSince($0) < retry } ?? false }
+            guard allDead, withLock({ localNetworkUp }), !cooling else { return [] }
+            withLock { lastRescueAt = now }
+            let text = startShadowrocketVPN()
+            withLock { forceSiteCheck = true }
+            return [AppEvent(title: "换线", body: "线路都不通，已尝试拉起小火箭。\(text)", key: "rescue")]
+        }
+        let left = withLock { shadowrocketLeftAt }
+        guard let left, now.timeIntervalSince(left) >= retry else { return [] }
+        withLock { shadowrocketLeftAt = nil }
+        let text = startShadowrocketVPN()
+        withLock {
+            if pauses["shadowrocket"]?.manual != true {
+                pauses["shadowrocket"] = LinePause()
+            }
+            forceSiteCheck = true
+        }
+        return [AppEvent(title: "换线", body: "已重新拉起小火箭并复测，没有抢回当前线路。\(text)", key: "rocket-retry")]
+    }
+
+    private func currentWouldFail(grouped: [String: (ClientSpec, [SiteOutcome])], currentID: String, now: Date) -> Bool {
+        guard let entry = grouped[currentID] else { return false }
+        let card = ScoreRules.card(key: LineKey(clientID: currentID), label: entry.0.label, clientLabel: entry.0.label, sites: entry.1, at: now)
+        return TargetBoard.failed(card)
+    }
+
+    private func localStillUp(_ sites: SiteChecking) -> Bool {
+        for index in 0..<2 {
+            if index > 0 { linger(3) }
+            let sample = sites.check(target: CheckCatalog.localNetwork, proxyPort: nil, proxyProtocol: nil, timeout: CheckCatalog.requestTimeout)
+            if !sample.outcome.up { return false }
+        }
+        return true
+    }
+
     public func unpause(clientID: String) {
         withLock {
             let before = pausedFlagsUnlocked()
@@ -2021,6 +2171,7 @@ public final class Engine {
             }
             spec.proxyProtocol = liveProtocol(spec, port: spec.proxyPort, system: systemNow)
             guard (1...65535).contains(spec.proxyPort) else { continue }
+            if client.id == "shadowrocket", withLock({ snooze.active }) { continue }
             let last = withLock { lastSiteCheck[client.id] }
             let pause = withLock { pauses[client.id] ?? LinePause() }
             if pause.manual { continue }
@@ -2031,7 +2182,8 @@ public final class Engine {
                 now: now,
                 force: force,
                 slowed: slowed,
-                allDown: allDown && local.outcome.up
+                allDown: allDown && local.outcome.up,
+                currentInterval: SwitchModePlan.plan(mode: SwitchMode.parse(withLock { config.switchMode }), card: withLock { scoreHistory[client.id]?.last }).interval
             ) {
                 jobs.append(contentsOf: CheckCatalog.throughProxy.map { (spec, $0) })
             }
@@ -2057,6 +2209,12 @@ public final class Engine {
             entry.1.append(outcome)
             grouped[client.id] = entry
         }
+        if local.outcome.up, currentWouldFail(grouped: grouped, currentID: currentID, now: now) {
+            if !localStillUp(sites) {
+                withLock { localNetworkUp = false }
+                return [AppEvent(title: "换线", body: "本地直连不通，这次不算线路失败，也不切换。", key: "health")]
+            }
+        }
         let action: HealthAction = withLock {
             let pausedBeforeHealth = pausedFlagsUnlocked()
             for (id, entry) in grouped {
@@ -2079,10 +2237,10 @@ public final class Engine {
                 scoreHistory[id] = history
                 lastSiteCheck[id] = now
                 let ownsProxy = id == currentID && observations[id]?.isCurrent == true
-                if !(card.score < 60 && ownsProxy) {
+                if !(TargetBoard.failed(card) && ownsProxy) {
                     pauses[id] = PausePolicy.record(
-                        failed: card.score < 60,
-                        reason: card.score < 60 ? "评分 \(card.score)" : "",
+                        failed: TargetBoard.failed(card),
+                        reason: TargetBoard.failed(card) ? "评分 \(card.score)" : "",
                         state: pauses[id] ?? LinePause(),
                         now: now
                     )
@@ -2120,7 +2278,7 @@ public final class Engine {
             saveStateUnlocked()
             let cards = latestCardsUnlocked()
             let current = cards.first { $0.key.clientID == currentID && $0.key.node == nil }
-            let currentHealthy = (current?.score ?? 0) >= 60
+            let currentHealthy = current.map { !TargetBoard.failed($0) } ?? false
             let backups = cards.filter { card in
                 let id = card.key.clientID
                 if pauses[id]?.paused == true { return false }
@@ -2144,7 +2302,10 @@ public final class Engine {
                 manualHoldUntil: manualHoldUntil,
                 pinnedKey: pinnedKey,
                 gapSince: gapSince,
-                slowed: slowed
+                slowed: slowed,
+                mode: SwitchMode.parse(config.switchMode),
+                avoidClient: avoidClient,
+                avoidUntil: avoidUntil
             ))
         }
         switch action {
@@ -2166,6 +2327,13 @@ public final class Engine {
             let previousID = withLock { currentSummaryUnlocked().id }
             let previousScore = withLock { scoreHistory[previousID]?.last }
             let attempt = performHoldingOp(client: key.clientID, source: .auto, reason: reason)
+            if attempt.ok {
+                withLock {
+                    avoidClient = previousID
+                    avoidUntil = clock().addingTimeInterval(600)
+                    if previousID == "shadowrocket" { shadowrocketLeftAt = clock() }
+                }
+            }
             if attempt.ok, let previousScore, let client = withLock({ clients.first { $0.id == key.clientID } }) {
                 let reviewed = review(client: client, sites: sites, now: clock())
                 if let reviewed, !ScoreRules.improved(reviewed, comparedTo: previousScore) {

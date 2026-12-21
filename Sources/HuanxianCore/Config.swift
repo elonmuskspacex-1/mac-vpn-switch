@@ -33,6 +33,7 @@ public struct AppPaths: Equatable {
     public var urlCheckLast: URL { root.appendingPathComponent("url-check-last.json") }
     public var history: URL { root.appendingPathComponent("history.jsonl") }
     public var speeds: URL { root.appendingPathComponent("speeds.json") }
+    public var snooze: URL { root.appendingPathComponent("snooze.json") }
 
     public static func production(home: String = NSHomeDirectory()) -> AppPaths {
         AppPaths(
@@ -74,6 +75,8 @@ public struct AppConfig: Codable, Equatable {
     public var autoTunEnabled: Bool
     public var tunWatchHosts: [String]
     public var autoManageClients: Bool
+    public var switchMode: String
+    public var shadowrocketRetryMinutes: Int
 
     public static let `default` = AppConfig(
         autoSwitchEnabled: true,
@@ -96,7 +99,9 @@ public struct AppConfig: Codable, Equatable {
         scriptTimeoutSeconds: 12,
         autoTunEnabled: false,
         tunWatchHosts: [],
-        autoManageClients: false
+        autoManageClients: false,
+        switchMode: SwitchMode.standard.rawValue,
+        shadowrocketRetryMinutes: 30
     )
 
     public static func load(from url: URL) -> AppConfig {
@@ -125,6 +130,8 @@ public struct AppConfig: Codable, Equatable {
         if let value = partial.autoTunEnabled { config.autoTunEnabled = value }
         if let value = partial.tunWatchHosts { config.tunWatchHosts = value }
         if let value = partial.autoManageClients { config.autoManageClients = value }
+        if let value = partial.switchMode { config.switchMode = SwitchMode.parse(value).rawValue }
+        if let value = partial.shadowrocketRetryMinutes { config.shadowrocketRetryMinutes = value }
         config.clamp()
         return config
     }
@@ -148,6 +155,9 @@ public struct AppConfig: Codable, Equatable {
         if probePath.isEmpty { probePath = "/generate_204" }
         if !probePath.hasPrefix("/") { probePath = "/" + probePath }
         if scriptTimeoutSeconds < 1 { scriptTimeoutSeconds = 1 }
+        switchMode = SwitchMode.parse(switchMode).rawValue
+        if shadowrocketRetryMinutes < 5 { shadowrocketRetryMinutes = 5 }
+        if shadowrocketRetryMinutes > 24 * 60 { shadowrocketRetryMinutes = 24 * 60 }
     }
 }
 
@@ -173,6 +183,8 @@ private struct Partial: Codable {
     var autoTunEnabled: Bool?
     var tunWatchHosts: [String]?
     var autoManageClients: Bool?
+    var switchMode: String?
+    var shadowrocketRetryMinutes: Int?
 }
 
 struct RuntimeState: Codable, Equatable {

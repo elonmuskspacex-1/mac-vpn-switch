@@ -27,6 +27,13 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     var onAuto: (Bool) -> Void = { _ in }
     var onAutoTun: (Bool) -> Void = { _ in }
     var onAutoManage: (Bool) -> Void = { _ in }
+    var onMode: (SwitchMode) -> Void = { _ in }
+    var onSnooze: (Int) -> String = { _ in "" }
+    var onCancelSnooze: () -> String = { "" }
+    var snoozeMinutes = 30
+    var snoozeActive = false
+    var snoozeRemaining = 0
+    var modeTitle = "标准"
     var onTun: (String, Bool) -> Void = { _, _ in }
     var onLife: (String, String) -> Void = { _, _ in }
     var onLaunch: (Bool) -> Void = { _ in }
@@ -57,6 +64,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private let historyKind = NSPopUpButton()
     private let historyLine = NSPopUpButton()
     private let historyView = NSTextView()
+    private let modePicker = NSPopUpButton()
     private let lineStack = NSStackView()
     private let autoBox = NSButton(checkboxWithTitle: "自动换线", target: nil, action: nil)
     private let autoTunBox = NSButton(checkboxWithTitle: "自动 TUN", target: nil, action: nil)
@@ -235,8 +243,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         if selectedLineID == nil || !snap.lines.contains(where: { $0.id == selectedLineID }) {
             selectedLineID = snap.lines.first { $0.active }?.id
         }
-        let page = HomeBoard.page(snapshot: snap, report: report, selectedID: selectedLineID)
+        let page = HomeBoard.page(snapshot: snap, report: report, selectedID: selectedLineID, snoozeActive: snoozeActive, snoozeRemaining: snoozeRemaining)
         _ = monitorSummary
+        if let index = SwitchMode.allCases.firstIndex(where: { $0.title == modeTitle }) {
+            modePicker.selectItem(at: index)
+        }
         showToggle(autoBox, on: snap.autoSwitch)
         showToggle(autoTunBox, on: snap.autoTun)
         showToggle(autoManageBox, on: snap.autoManage)
@@ -491,6 +502,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         stack.addArrangedSubview(hotkeyBox)
         widen(hotkeyLabel, width: 590)
         stack.addArrangedSubview(hotkeyLabel)
+        stack.addArrangedSubview(section("切换模式"))
+        modePicker.removeAllItems()
+        modePicker.addItems(withTitles: SwitchMode.allCases.map(\.title))
+        modePicker.target = self
+        modePicker.action = #selector(modeChanged)
+        stack.addArrangedSubview(modePicker)
         stack.addArrangedSubview(section("自动换线规则"))
         widen(ruleLabel, width: 590)
         stack.addArrangedSubview(ruleLabel)
@@ -558,6 +575,16 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             tun.action = #selector(tunToggle(_:))
             tun.isEnabled = line.powerEnabled
             controls.append(contentsOf: [power, tun])
+            if !line.snoozeTitle.isEmpty {
+                let snooze = NSButton(title: line.snoozeTitle, target: self, action: #selector(snoozePressed(_:)))
+                snooze.bezelStyle = .rounded
+                snooze.controlSize = .small
+                snooze.font = .systemFont(ofSize: 12)
+                snooze.identifier = NSUserInterfaceItemIdentifier(line.id)
+                snooze.translatesAutoresizingMaskIntoConstraints = false
+                snooze.widthAnchor.constraint(equalToConstant: CGFloat(HomeColumn.snooze)).isActive = true
+                controls.append(snooze)
+            }
         }
         let stack = NSStackView(views: controls)
         stack.orientation = .horizontal
@@ -866,6 +893,19 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    @objc private func modeChanged() {
+        guard !updating else { return }
+        let index = modePicker.indexOfSelectedItem
+        guard SwitchMode.allCases.indices.contains(index) else { return }
+        onMode(SwitchMode.allCases[index])
+    }
+
+    @objc private func snoozePressed(_ sender: NSButton) {
+        let message = snoozeActive ? onCancelSnooze() : onSnooze(snoozeMinutes)
+        clientNote = message
+        clientNoteLabel.stringValue = message
+    }
+
     @objc private func tunToggle(_ sender: NSButton) {
         guard !updating else { return }
         onTun(sender.identifier?.rawValue ?? "", sender.state == .on)
@@ -873,7 +913,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     private func rebuildFromLast() {
         guard let snap = lastSnapshot else { return }
-        rebuildLines(HomeBoard.page(snapshot: snap, report: lastReport, selectedID: selectedLineID))
+        rebuildLines(HomeBoard.page(snapshot: snap, report: lastReport, selectedID: selectedLineID, snoozeActive: snoozeActive, snoozeRemaining: snoozeRemaining))
     }
 
     @objc private func openDetail() {
