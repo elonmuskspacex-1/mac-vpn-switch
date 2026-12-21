@@ -1557,6 +1557,7 @@ public final class Engine {
                 )
             }
             observations[observation.id] = observation
+            reviveIfReconnectedUnlocked(observation, previous: previous)
             if sites == nil {
                 let before = pausedFlagsUnlocked()
                 let hard = Self.hardFailure(observation)
@@ -1712,7 +1713,10 @@ public final class Engine {
             return view
         }
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            _ = box.wait(seconds: 120)
+            let finished = box.wait(seconds: 120)
+            if finished, let view = box.view {
+                self?.withLock { self?.lastSystem = view }
+            }
             self?.systemReadLock.lock()
             self?.systemReadBusy = false
             self?.systemReadLock.unlock()
@@ -1931,6 +1935,20 @@ public final class Engine {
 
     public func noteNetworkChange() {
         withLock { forceSiteCheck = true }
+    }
+
+    /// A failure pause must not hide a line that just came back as the live proxy. Manual pause stays.
+    private func reviveIfReconnectedUnlocked(_ observation: LineObservation, previous: LineObservation?) {
+        guard let pause = pauses[observation.id], pause.paused, !pause.manual else { return }
+        guard let previous else { return }
+        let becameCurrent = observation.isCurrent && !previous.isCurrent
+        let becameConnected = observation.running == true && previous.running != true
+        guard becameCurrent || becameConnected else { return }
+        let before = pausedFlagsUnlocked()
+        pauses[observation.id] = LinePause()
+        forceSiteCheck = true
+        recordPauseChangesUnlocked(before: before)
+        saveStateUnlocked()
     }
 
     public func unpause(clientID: String) {

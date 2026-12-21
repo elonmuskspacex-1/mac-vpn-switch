@@ -62,6 +62,8 @@ public struct SystemView: Equatable {
     public var commandLines: [String]
     public var records: [ProcessRecord]
     public var unixSockets: [SocketListener]
+    /// `scutil --nc` says the Shadowrocket VPN is Connected. Root tunnel processes may be invisible to `lsof`.
+    public var shadowrocketConnected: Bool
 
     public init(
         httpEnabled: Bool = false,
@@ -80,7 +82,8 @@ public struct SystemView: Equatable {
         tunCIDRs: [String] = [],
         commandLines: [String] = [],
         records: [ProcessRecord] = [],
-        unixSockets: [SocketListener] = []
+        unixSockets: [SocketListener] = [],
+        shadowrocketConnected: Bool = false
     ) {
         self.httpEnabled = httpEnabled
         self.httpHost = httpHost
@@ -99,6 +102,7 @@ public struct SystemView: Equatable {
         self.commandLines = commandLines
         self.records = records
         self.unixSockets = unixSockets
+        self.shadowrocketConnected = shadowrocketConnected
     }
 
     public func listener(port: Int) -> String? {
@@ -493,6 +497,8 @@ public enum NativeLogic {
             let owner = port > 0 ? system.listener(port: port) : nil
             let processUp = processRunning(client, system) || endpoint?.running == true
             var current = proxyMatches(system, port: port)
+            let rocketLive = client.id == "shadowrocket" && shadowrocketLive(system, port: port)
+            if rocketLive { current = true }
             if client.id == "shadowrocket", tunRouteIsCurrent(system) { current = true }
             if let endpoint, endpoint.nodePorts.contains(where: { proxyMatches(system, port: $0) }) { current = true }
             if !system.httpEnabled && !system.httpsEnabled && !system.socksEnabled,
@@ -504,7 +510,7 @@ public enum NativeLogic {
             if let owner, !expectedOwner(client, owner), endpoint == nil {
                 notes.append("端口 \(port) 被 \(owner) 占用")
             }
-            if processUp && owner == nil && (endpoint?.mixedPort ?? 0) == 0 && client.id != "swiftgate" && client.id != "clashverge" {
+            if processUp && owner == nil && (endpoint?.mixedPort ?? 0) == 0 && client.id != "swiftgate" && client.id != "clashverge" && !rocketLive {
                 notes.append("客户端未连接")
             }
             if let endpoint {
@@ -523,7 +529,7 @@ public enum NativeLogic {
             if overlap, client.id == "shadowrocket" || client.id == "clash" {
                 notes.append("小火箭 TUN 198.18.0.1/24 与 mihomo fake-ip 198.18.0.1/16 重叠")
             }
-            let running = owner != nil || endpoint?.running == true || (client.id == "shadowrocket" && tunActive(system))
+            let running = owner != nil || endpoint?.running == true || rocketLive || (client.id == "shadowrocket" && tunActive(system))
             var uniqueNotes: [String] = []
             for note in notes where !note.isEmpty && !uniqueNotes.contains(note) { uniqueNotes.append(note) }
             let detail = uniqueNotes.joined(separator: "。")
@@ -566,6 +572,21 @@ public enum NativeLogic {
         }
         if picture.delayMissing { return "delay 接口返回 404，改用端口和订阅状态判断" + extra }
         return extra.isEmpty ? "" : String(extra.dropFirst())
+    }
+
+    /// Connected when the system proxy, the VPN session, or the packet tunnel says so.
+    /// `lsof` often cannot see `MacPacketTunnel` because it runs as root, and the Mac app may publish HTTP 1082 with SOCKS off.
+    private static func shadowrocketLive(_ system: SystemView, port: Int) -> Bool {
+        if proxyMatches(system, port: port) { return true }
+        if system.shadowrocketConnected { return true }
+        let packet = processRunning(ClientSpec(
+            id: "shadowrocket", label: "", proxyPort: port, proxyProtocol: .http,
+            apiPort: nil, enabled: true, order: 0, mode: .native, scriptPath: ""
+        ), system) || expectedOwner(
+            ClientSpec(id: "shadowrocket", label: "", proxyPort: port, proxyProtocol: .http, apiPort: nil, enabled: true, order: 0, mode: .native, scriptPath: ""),
+            system.listener(port: port) ?? ""
+        )
+        return packet && system.defaultInterface.lowercased().hasPrefix("utun")
     }
 
     private static func proxyMatches(_ system: SystemView, port: Int) -> Bool {
@@ -962,6 +983,7 @@ public final class DarwinNativeControl: NativeControlling {
             view.socksHost = live.socksHost
             view.socksPort = live.socksPort
         }
+        view.shadowrocketConnected = vpnServices().contains { $0.shadowrocket && $0.connected }
         return view
     }
 
