@@ -209,10 +209,13 @@ final class TunnelHandoffTests: XCTestCase {
 }
 
 private final class SeqProber: LatencyProbing {
-    var answers: [Bool]
+    private let lock = NSLock()
+    private var answers: [Bool]
     init(answers: [Bool]) { self.answers = answers }
     func measure(client: String, port: Int, proxyProtocol: ProxyProtocol, timeout: TimeInterval) -> ProbeSample {
+        lock.lock()
         let up = answers.isEmpty ? false : answers.removeFirst()
+        lock.unlock()
         return ProbeSample(client: client, reachable: up, latencyMs: up ? 20 : nil, error: up ? nil : "不通", at: Date())
     }
 }

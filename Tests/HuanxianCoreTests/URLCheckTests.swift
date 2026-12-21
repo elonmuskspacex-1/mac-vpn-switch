@@ -130,7 +130,19 @@ final class URLCheckTests: XCTestCase {
 private final class RecordingFetch: URLFetching {
     private let lock = NSLock()
     private var storage: [(String, Int, ProxyProtocol)] = []
-    var result = URLFetchResult(status: 204, milliseconds: 10, failure: nil)
+    private var storedResult = URLFetchResult(status: 204, milliseconds: 10, failure: nil)
+    var result: URLFetchResult {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return storedResult
+        }
+        set {
+            lock.lock()
+            storedResult = newValue
+            lock.unlock()
+        }
+    }
     var calls: [(String, Int, ProxyProtocol)] {
         lock.lock()
         defer { lock.unlock() }
@@ -140,8 +152,9 @@ private final class RecordingFetch: URLFetching {
     func fetch(url: String, port: Int, kind: ProxyProtocol, timeout: TimeInterval, cancel: URLCheckCancel) -> URLFetchResult {
         lock.lock()
         storage.append((url, port, kind))
+        let answer = storedResult
         lock.unlock()
-        return result
+        return answer
     }
 }
 

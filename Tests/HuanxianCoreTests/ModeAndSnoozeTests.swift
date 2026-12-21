@@ -166,10 +166,11 @@ final class ModeAndSnoozeTests: XCTestCase {
 }
 
 private final class LocalDownSites: SiteChecking {
-    var localChecks = 0
+    private let counter = LockedCounter()
+    var localChecks: Int { counter.value }
     func check(target: CheckTarget, proxyPort: Int?, proxyProtocol: ProxyProtocol?, timeout: TimeInterval) -> SiteSample {
         if target.group == .local {
-            localChecks += 1
+            counter.increment()
             return SiteSample(target: target, status: nil, latencyMs: nil, error: "不通")
         }
         return SiteSample(target: target, status: nil, latencyMs: nil, error: "不通")
@@ -177,11 +178,22 @@ private final class LocalDownSites: SiteChecking {
 }
 
 private final class SplitSites: SiteChecking {
-    var rocketUp = false
-    var clashUp = true
+    private let lock = NSLock()
+    private var storedRocketUp = false
+    private var storedClashUp = true
+    var rocketUp: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return storedRocketUp }
+        set { lock.lock(); storedRocketUp = newValue; lock.unlock() }
+    }
+    var clashUp: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return storedClashUp }
+        set { lock.lock(); storedClashUp = newValue; lock.unlock() }
+    }
     func check(target: CheckTarget, proxyPort: Int?, proxyProtocol: ProxyProtocol?, timeout: TimeInterval) -> SiteSample {
         if target.group == .local { return SiteSample(target: target, status: 200, latencyMs: 10, error: nil) }
-        let up = proxyPort == 1082 ? rocketUp : clashUp
+        lock.lock()
+        let up = proxyPort == 1082 ? storedRocketUp : storedClashUp
+        lock.unlock()
         return SiteSample(target: target, status: up ? 204 : 599, latencyMs: up ? 20 : nil, error: up ? nil : "不通")
     }
 }

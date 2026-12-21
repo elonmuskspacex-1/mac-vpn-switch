@@ -56,6 +56,8 @@ final class ShadowrocketDetectTests: XCTestCase {
         _ = engine.tick()
         XCTAssertTrue(sites.protocols.contains(.http))
         XCTAssertFalse(sites.protocols.contains(.socks))
+        XCTAssertEqual(sites.protocols.count, sites.urls.count)
+        XCTAssertFalse(sites.urls.isEmpty)
         XCTAssertTrue(sites.urls.contains { $0.contains("google.com") })
         XCTAssertTrue(sites.urls.contains { $0.contains("telegram") })
     }
@@ -102,16 +104,46 @@ private final class RocketNative: NativeControlling {
 }
 
 private final class ProtocolSites: SiteChecking {
-    var up = true
-    var protocols: [ProxyProtocol] = []
-    var urls: [String] = []
-    func check(target: CheckTarget, proxyPort: Int?, proxyProtocol: ProxyProtocol?, timeout: TimeInterval) -> SiteSample {
-        if target.group != .local, let proxyProtocol {
-            protocols.append(proxyProtocol)
-            urls.append(target.url)
+    private let lock = NSLock()
+    private var storedUp = true
+    private var storedProtocols: [ProxyProtocol] = []
+    private var storedURLs: [String] = []
+
+    var up: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return storedUp
         }
+        set {
+            lock.lock()
+            storedUp = newValue
+            lock.unlock()
+        }
+    }
+
+    var protocols: [ProxyProtocol] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedProtocols
+    }
+
+    var urls: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedURLs
+    }
+
+    func check(target: CheckTarget, proxyPort: Int?, proxyProtocol: ProxyProtocol?, timeout: TimeInterval) -> SiteSample {
+        lock.lock()
+        if target.group != .local, let proxyProtocol {
+            storedProtocols.append(proxyProtocol)
+            storedURLs.append(target.url)
+        }
+        let reachable = storedUp
+        lock.unlock()
         _ = (proxyPort, timeout)
-        if target.group == .local || up {
+        if target.group == .local || reachable {
             let status = target.url.contains("telegram") ? 302 : 204
             return SiteSample(target: target, status: status, latencyMs: 30, error: nil)
         }

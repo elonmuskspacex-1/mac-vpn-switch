@@ -17,6 +17,7 @@ public struct ProbeSample: Codable, Equatable {
 }
 
 public protocol LatencyProbing: AnyObject {
+    /// Speed tests call this from several threads at once. Implementations must tolerate concurrent calls.
     func measure(client: String, port: Int, proxyProtocol: ProxyProtocol, timeout: TimeInterval) -> ProbeSample
 }
 

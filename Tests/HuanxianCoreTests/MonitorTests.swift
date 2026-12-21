@@ -179,9 +179,10 @@ private final class QuietNative: NativeControlling {
 }
 
 private final class CountSites: SiteChecking {
-    var checks = 0
+    private let counter = LockedCounter()
+    var checks: Int { counter.value }
     func check(target: CheckTarget, proxyPort: Int?, proxyProtocol: ProxyProtocol?, timeout: TimeInterval) -> SiteSample {
-        checks += 1
+        counter.increment()
         return SiteSample(target: target, status: 204, latencyMs: 20, error: nil)
     }
 }

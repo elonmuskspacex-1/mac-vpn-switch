@@ -125,17 +125,28 @@ private final class FakeDownload: DownloadMeasuring {
 }
 
 private final class ScriptedChecker: SiteChecking {
-    var results: [SiteSample]
-    var calls = 0
-    var timeouts: [TimeInterval] = []
+    private let lock = NSLock()
+    private var results: [SiteSample]
+    private var storedCalls = 0
+    private var storedTimeouts: [TimeInterval] = []
     init(results: [SiteSample]) { self.results = results }
+    var calls: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedCalls
+    }
+    var timeouts: [TimeInterval] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedTimeouts
+    }
     func check(target: CheckTarget, proxyPort: Int?, proxyProtocol: ProxyProtocol?, timeout: TimeInterval) -> SiteSample {
-        calls += 1
-        timeouts.append(timeout)
+        lock.lock()
+        storedCalls += 1
+        storedTimeouts.append(timeout)
+        let next = results.isEmpty ? nil : results.removeFirst()
+        lock.unlock()
         _ = (target, proxyPort, proxyProtocol)
-        if results.isEmpty {
-            return SiteSample(target: target, status: nil, latencyMs: nil, error: "empty")
-        }
-        return results.removeFirst()
+        return next ?? SiteSample(target: target, status: nil, latencyMs: nil, error: "empty")
     }
 }

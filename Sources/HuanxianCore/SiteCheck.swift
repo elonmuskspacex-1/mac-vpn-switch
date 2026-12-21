@@ -23,6 +23,7 @@ public struct SiteSample: Equatable {
 }
 
 public protocol SiteChecking: AnyObject {
+    /// Health checks call this from several threads at once. Implementations must tolerate concurrent calls.
     func check(target: CheckTarget, proxyPort: Int?, proxyProtocol: ProxyProtocol?, timeout: TimeInterval) -> SiteSample
 }
 

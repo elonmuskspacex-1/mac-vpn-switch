@@ -519,11 +519,8 @@ private final class HitBag {
     }
 }
 
-public final class ProxyURLFetcher: NSObject, URLFetching, URLSessionDataDelegate {
-    private let lock = NSLock()
-    private var status: Int?
-    private var failure: URLCheckFailure?
-    private var finished = false
+public final class ProxyURLFetcher: URLFetching {
+    public init() {}
 
     public func fetch(url: String, port: Int, kind: ProxyProtocol, timeout: TimeInterval, cancel: URLCheckCancel) -> URLFetchResult {
         let started = Date()
@@ -533,7 +530,7 @@ public final class ProxyURLFetcher: NSObject, URLFetching, URLSessionDataDelegat
         guard let target = URL(string: url), target.host != nil else {
             return URLFetchResult(status: nil, milliseconds: 0, failure: .down("网址无效"))
         }
-        reset()
+        let state = FetchState()
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout
@@ -541,7 +538,7 @@ public final class ProxyURLFetcher: NSObject, URLFetching, URLSessionDataDelegat
         config.urlCache = nil
         config.httpMaximumConnectionsPerHost = 1
         config.connectionProxyDictionary = route.dictionary
-        let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        let session = URLSession(configuration: config, delegate: state, delegateQueue: nil)
         var request = URLRequest(url: target)
         request.httpMethod = "GET"
         request.timeoutInterval = timeout
@@ -553,18 +550,42 @@ public final class ProxyURLFetcher: NSObject, URLFetching, URLSessionDataDelegat
                 session.invalidateAndCancel()
                 return URLFetchResult(status: nil, milliseconds: elapsed(started), failure: .cancelled)
             }
-            if takeFinished() { break }
+            if state.isFinished { break }
             Thread.sleep(forTimeInterval: 0.05)
         }
         session.invalidateAndCancel()
-        let saved = takeSnapshot()
+        let saved = state.snapshot()
         if saved.finished == false {
             return URLFetchResult(status: nil, milliseconds: elapsed(started), failure: .timeout)
         }
         return URLFetchResult(status: saved.status, milliseconds: elapsed(started), failure: saved.failure)
     }
 
-    public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+    private func elapsed(_ started: Date) -> Int {
+        Int(Date().timeIntervalSince(started) * 1000)
+    }
+}
+
+/// One fetch owns this state. URL checks call the shared fetcher from several threads, so the fetcher itself keeps no request fields.
+private final class FetchState: NSObject, URLSessionDataDelegate {
+    private let lock = NSLock()
+    private var status: Int?
+    private var failure: URLCheckFailure?
+    private var finished = false
+
+    var isFinished: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return finished
+    }
+
+    func snapshot() -> (status: Int?, failure: URLCheckFailure?, finished: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (status, failure, finished)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         lock.lock()
         status = (response as? HTTPURLResponse)?.statusCode
         finished = true
@@ -572,39 +593,15 @@ public final class ProxyURLFetcher: NSObject, URLFetching, URLSessionDataDelegat
         completionHandler(.cancel)
     }
 
-    public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {}
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {}
 
-    public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.lock()
         if status == nil, let error {
             failure = Self.failure(from: error)
         }
         finished = true
         lock.unlock()
-    }
-
-    private func reset() {
-        lock.lock()
-        status = nil
-        failure = nil
-        finished = false
-        lock.unlock()
-    }
-
-    private func takeFinished() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return finished
-    }
-
-    private func takeSnapshot() -> (status: Int?, failure: URLCheckFailure?, finished: Bool) {
-        lock.lock()
-        defer { lock.unlock() }
-        return (status, failure, finished)
-    }
-
-    private func elapsed(_ started: Date) -> Int {
-        Int(Date().timeIntervalSince(started) * 1000)
     }
 
     private static func failure(from error: Error) -> URLCheckFailure {
