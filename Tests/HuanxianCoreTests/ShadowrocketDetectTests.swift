@@ -18,6 +18,103 @@ final class ShadowrocketDetectTests: XCTestCase {
         XCTAssertNotEqual(snap.activeLabel, "未知")
     }
 
+    func testRestartClearsAPersistedFailurePauseWhenTheLineIsAlreadyLive() {
+        let dir = makeTempDir()
+        let paths = AppPaths(root: dir)
+        ClientCatalog.save([
+            ClientSpec(id: "shadowrocket", label: "小火箭", proxyPort: 1082, proxyProtocol: .socks, apiPort: nil, enabled: true, order: 0, mode: .native, scriptPath: ""),
+            ClientSpec(id: "clash", label: "mihomo", proxyPort: 7890, proxyProtocol: .http, apiPort: 9090, enabled: true, order: 1, mode: .native, scriptPath: ""),
+        ], to: paths.clients)
+        let now = Date(timeIntervalSince1970: 2_700_000_000)
+        let stale = LinePause(
+            failures: 3,
+            paused: true,
+            reason: "客户端未连接",
+            nextProbeAt: now.addingTimeInterval(30 * 60)
+        )
+        RuntimeState(lastSwitchAt: nil, notified: [:], pauses: ["shadowrocket": stale]).save(to: paths.state)
+
+        let native = RocketNative()
+        native.view = connectedView()
+        let sites = ProtocolSites()
+        let box = Box(now)
+        let engine = Engine(
+            scripts: FakeCtl(fields: [:]),
+            prober: FakeProber(),
+            paths: paths,
+            clock: { box.now },
+            sites: sites,
+            native: native,
+            linger: { _ in }
+        )
+        XCTAssertTrue(engine.pauseState(clientID: "shadowrocket").paused)
+        _ = engine.tick()
+        let line = engine.snapshot().lines.first { $0.id == "shadowrocket" }
+        XCTAssertEqual(engine.snapshot().active, "shadowrocket")
+        XCTAssertEqual(line?.running, true)
+        XCTAssertFalse(engine.pauseState(clientID: "shadowrocket").paused)
+        XCTAssertEqual(engine.pauseState(clientID: "shadowrocket").banner, "")
+        XCTAssertNil(engine.pauseState(clientID: "shadowrocket").nextProbeAt)
+        XCTAssertFalse(sites.urls.isEmpty)
+        XCTAssertGreaterThanOrEqual(line?.score ?? 0, 60)
+        XCTAssertFalse(line?.paused ?? true)
+    }
+
+    func testRestartKeepsManualPauseAndSnooze() {
+        let dir = makeTempDir()
+        let paths = AppPaths(root: dir)
+        ClientCatalog.save([
+            ClientSpec(id: "shadowrocket", label: "小火箭", proxyPort: 1082, proxyProtocol: .socks, apiPort: nil, enabled: true, order: 0, mode: .native, scriptPath: ""),
+        ], to: paths.clients)
+        let now = Date(timeIntervalSince1970: 2_700_000_000)
+        RuntimeState(
+            lastSwitchAt: nil,
+            notified: [:],
+            pauses: ["shadowrocket": PausePolicy.manual("用户暂停")]
+        ).save(to: paths.state)
+        let native = RocketNative()
+        native.view = connectedView()
+        let manual = Engine(
+            scripts: FakeCtl(fields: [:]),
+            prober: FakeProber(),
+            paths: paths,
+            clock: { now },
+            sites: ProtocolSites(),
+            native: native,
+            linger: { _ in }
+        )
+        _ = manual.tick()
+        XCTAssertTrue(manual.pauseState(clientID: "shadowrocket").paused)
+        XCTAssertTrue(manual.pauseState(clientID: "shadowrocket").manual)
+
+        let snoozeDir = makeTempDir()
+        let snoozePaths = AppPaths(root: snoozeDir)
+        ClientCatalog.save([
+            ClientSpec(id: "shadowrocket", label: "小火箭", proxyPort: 1082, proxyProtocol: .socks, apiPort: nil, enabled: true, order: 0, mode: .native, scriptPath: ""),
+        ], to: snoozePaths.clients)
+        RuntimeState(
+            lastSwitchAt: nil,
+            notified: [:],
+            pauses: ["shadowrocket": LinePause(failures: 3, paused: true, reason: "客户端未连接", nextProbeAt: now.addingTimeInterval(30 * 60))]
+        ).save(to: snoozePaths.state)
+        let snoozeNative = SnoozeNative()
+        snoozeNative.view = connectedView()
+        let snoozed = Engine(
+            scripts: FakeCtl(fields: [:]),
+            prober: FakeProber(),
+            paths: snoozePaths,
+            clock: { now },
+            env: [:],
+            sites: ProtocolSites(),
+            native: snoozeNative,
+            linger: { _ in }
+        )
+        XCTAssertTrue(snoozed.startSnooze(minutes: 30).contains("30"))
+        _ = snoozed.tick()
+        XCTAssertTrue(snoozed.snoozeStatus().active)
+        XCTAssertTrue(snoozed.pauseState(clientID: "shadowrocket").paused)
+    }
+
     func testReconnectClearsAFailurePauseButNotAManualPause() {
         let native = RocketNative()
         native.view = SystemView(defaultInterface: "en0")
@@ -91,6 +188,19 @@ final class ShadowrocketDetectTests: XCTestCase {
             linger: { _ in }
         )
     }
+}
+
+private final class SnoozeNative: NativeControlling {
+    var view = SystemView()
+    func readSystem() -> SystemView { view }
+    func setProxy(port: Int, kind: ProxyProtocol) -> CtlResult {
+        CtlResult(code: 0, stdout: "", stderr: "")
+    }
+    func openApplication(_ name: String) -> CtlResult { CtlResult(code: 0, stdout: name, stderr: "") }
+    func openBundle(_ bundleID: String) -> CtlResult { CtlResult(code: 0, stdout: bundleID, stderr: "") }
+    func vpnServices() -> [VPNService] { [VPNService(id: "Shadowrocket", connected: true, shadowrocket: true)] }
+    func stopVPN(_ service: String) -> CtlResult { CtlResult(code: 0, stdout: service, stderr: "") }
+    func startVPN(_ service: String) -> CtlResult { CtlResult(code: 0, stdout: service, stderr: "") }
 }
 
 private final class RocketNative: NativeControlling {

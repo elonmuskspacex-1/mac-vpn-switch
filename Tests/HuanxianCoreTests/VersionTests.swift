@@ -4,9 +4,9 @@ import XCTest
 
 final class VersionTests: XCTestCase {
     func testVersionConstantsAndStatusAgree() throws {
-        XCTAssertEqual(AppVersion.short, "0.3.0")
-        XCTAssertEqual(AppVersion.build, "3")
-        XCTAssertEqual(AppVersion.display, "v0.3.0 (3)")
+        XCTAssertEqual(AppVersion.short, "0.3.1")
+        XCTAssertEqual(AppVersion.build, "4")
+        XCTAssertEqual(AppVersion.display, "v0.3.1 (4)")
 
         let (engine, _, _, _, _) = makeEngine()
         let snap = engine.snapshot()
@@ -21,8 +21,8 @@ final class VersionTests: XCTestCase {
         )
         XCTAssertEqual(status.status, 200)
         let body = try JSONCoders.decoder().decode(AppSnapshot.self, from: status.body)
-        XCTAssertEqual(body.version, "0.3.0")
-        XCTAssertEqual(body.build, "3")
+        XCTAssertEqual(body.version, "0.3.1")
+        XCTAssertEqual(body.build, "4")
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: status.body) as? [String: Any])
         XCTAssertEqual(json["version"] as? String, AppVersion.short)
         XCTAssertEqual(json["build"] as? String, AppVersion.build)

@@ -6,7 +6,7 @@ final class AppInstallTests: XCTestCase {
         let root = makeTempDir()
         let source = try bundle(root.appendingPathComponent("dist/换线.app"), version: "0.3.0")
         let destination = root.appendingPathComponent("Applications/换线.app")
-        try bundle(destination, version: "0.2.0")
+        _ = try bundle(destination, version: "0.2.0")
         let other = root.appendingPathComponent("Applications/其他.app")
         try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
         let support = root.appendingPathComponent("Library/Application Support/换线")
