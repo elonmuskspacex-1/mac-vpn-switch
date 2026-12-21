@@ -1,7 +1,9 @@
 这是 Mac 菜单栏 App「换线」，不是网页项目。
 
 - Swift，菜单栏，不写订阅 URL、secret、节点密码
-- 切换只调用 ~/.hermes/skills/devops/vpn-stability-agent/scripts/vpn_ctl.sh
+- 默认原生模式：自己看系统代理和本机端口，用 networksetup 切换。不要再把 vpn_ctl.sh 当默认路径。自定义适配脚本可以保留。订阅和密码只进钥匙串
 - 测试禁止执行 switch（会改系统代理）
+- 测速只连 127.0.0.1 上三个本机端口
+- 外部令牌和 AI 密钥只放 ~/Library/Application Support/换线/，不进仓库
 - 提交格式：type(scope): message
 - 双推 GitHub + Gitea
