@@ -18,6 +18,7 @@ final class NodePick: NSObject {
 final class MainWindowController: NSObject, NSWindowDelegate {
     let window: NSWindow
     var onSpeedtest: () -> Void = {}
+    var onHistory: (HistoryFilter, String?) -> [HistoryEvent] = { _, _ in [] }
     var onRefresh: () -> Void = {}
     var onSwitch: (String) -> Void = { _ in }
     var onUnpause: (String) -> Void = { _ in }
@@ -52,6 +53,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private let lineDetailWindow: NSWindow
     private let settingsWindow: NSWindow
     private let urlPanel = URLCheckPanel()
+    private let historyWindow: NSWindow
+    private let historyKind = NSPopUpButton()
+    private let historyLine = NSPopUpButton()
+    private let historyView = NSTextView()
     private let lineStack = NSStackView()
     private let autoBox = NSButton(checkboxWithTitle: "自动换线", target: nil, action: nil)
     private let autoTunBox = NSButton(checkboxWithTitle: "自动 TUN", target: nil, action: nil)
@@ -129,6 +134,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         )
         lineDetailWindow.title = "详细信息"
         lineDetailWindow.isReleasedWhenClosed = false
+        historyWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        historyWindow.title = "历史记录"
+        historyWindow.isReleasedWhenClosed = false
         settingsWindow = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 640),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -171,6 +184,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         buildHome()
         buildDetail()
         buildSettings()
+        buildHistory()
         applyMainWindowLimits()
     }
 
@@ -205,6 +219,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         detailWindow.orderOut(nil)
         lineDetailWindow.orderOut(nil)
         settingsWindow.orderOut(nil)
+        historyWindow.orderOut(nil)
         urlPanel.window.orderOut(nil)
         sender.orderOut(nil)
         NSApp.setActivationPolicy(.accessory)
@@ -240,6 +255,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             endpointField.stringValue = snap.externalAIEndpoint
         }
         logView.string = logs
+        if historyWindow.isVisible { reloadHistory() }
         clientNoteLabel.stringValue = clientNote
         rebuildLines(page)
         if detailWindow.isVisible {
@@ -817,6 +833,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         case "测速": onSpeedtest()
         case "刷新": onRefresh()
         case "网址检测": openURLCheck()
+        case "历史记录": showHistory()
         default: break
         }
     }
@@ -864,6 +881,83 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         fillDetail(HomeBoard.detail(snapshot: snap, report: lastReport))
         detailWindow.center()
         orderFront(detailWindow)
+    }
+
+    func showHistory() {
+        reloadHistoryLines()
+        reloadHistory()
+        historyWindow.center()
+        orderFront(historyWindow)
+    }
+
+    private func buildHistory() {
+        let content = NSView()
+        historyWindow.contentView = content
+        historyKind.removeAllItems()
+        historyKind.addItems(withTitles: HistoryFilter.allCases.map(\.title))
+        historyKind.target = self
+        historyKind.action = #selector(historyFilterChanged)
+        historyLine.target = self
+        historyLine.action = #selector(historyFilterChanged)
+        let copy = NSButton(title: "复制摘要", target: self, action: #selector(copyHistory))
+        copy.bezelStyle = .rounded
+        let filters = NSStackView(views: [historyKind, historyLine, copy])
+        filters.orientation = .horizontal
+        filters.spacing = 8
+        let scroll = textScroll(historyView, height: 380)
+        historyView.isEditable = false
+        let stack = NSStackView(views: [filters, scroll])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: content.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            scroll.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -32),
+        ])
+    }
+
+    private func reloadHistoryLines() {
+        let selected = historyLine.selectedItem?.representedObject as? String
+        historyLine.removeAllItems()
+        historyLine.addItem(withTitle: "全部线路")
+        historyLine.lastItem?.representedObject = ""
+        for line in lastSnapshot?.lines ?? [] {
+            historyLine.addItem(withTitle: line.label)
+            historyLine.lastItem?.representedObject = line.id
+        }
+        if let selected, let index = historyLine.itemArray.firstIndex(where: { ($0.representedObject as? String) == selected }) {
+            historyLine.selectItem(at: index)
+        }
+    }
+
+    private func selectedHistoryFilter() -> (HistoryFilter, String?) {
+        let index = max(0, historyKind.indexOfSelectedItem)
+        let kind = HistoryFilter.allCases.indices.contains(index) ? HistoryFilter.allCases[index] : .all
+        let client = historyLine.selectedItem?.representedObject as? String
+        return (kind, (client?.isEmpty == false) ? client : nil)
+    }
+
+    private func reloadHistory() {
+        let chosen = selectedHistoryFilter()
+        let text = HistoryTimeline.summary(onHistory(chosen.0, chosen.1))
+        historyView.string = text.isEmpty ? "还没有记录" : text
+    }
+
+    @objc private func historyFilterChanged() {
+        reloadHistory()
+    }
+
+    @objc private func copyHistory() {
+        let chosen = selectedHistoryFilter()
+        let text = HistoryTimeline.summary(onHistory(chosen.0, chosen.1))
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     @objc private func openURLCheck() {

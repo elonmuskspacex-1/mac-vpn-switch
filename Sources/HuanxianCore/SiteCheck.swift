@@ -26,6 +26,29 @@ public protocol SiteChecking: AnyObject {
     func check(target: CheckTarget, proxyPort: Int?, proxyProtocol: ProxyProtocol?, timeout: TimeInterval) -> SiteSample
 }
 
+public enum SiteProbe {
+    public static let telegramTimeout: TimeInterval = 8
+
+    public static func timeout(for target: CheckTarget, fallback: TimeInterval) -> TimeInterval {
+        target.group == .telegram ? telegramTimeout : fallback
+    }
+
+    /// Telegram gets one immediate retry. A 200, 204, or 3xx on either attempt counts as up.
+    /// Other sites are checked once.
+    public static func check(
+        _ checker: SiteChecking,
+        target: CheckTarget,
+        proxyPort: Int?,
+        proxyProtocol: ProxyProtocol?,
+        timeout: TimeInterval
+    ) -> SiteSample {
+        let limit = Self.timeout(for: target, fallback: timeout)
+        let first = checker.check(target: target, proxyPort: proxyPort, proxyProtocol: proxyProtocol, timeout: limit)
+        guard target.group == .telegram, !first.outcome.up else { return first }
+        return checker.check(target: target, proxyPort: proxyPort, proxyProtocol: proxyProtocol, timeout: limit)
+    }
+}
+
 public final class ClashAPIController {
     public var forbidSwitch: Bool
     public init(env: [String: String]? = nil) {

@@ -30,6 +30,8 @@ public struct LineStatus: Codable, Equatable {
     public var nodes: [LineNodeChoice]
     /// The node the client says it is using. Empty when that name was not read.
     public var nodeName: String
+    /// Last manual download measurement. Nil until 测速 has a result.
+    public var downloadBytesPerSecond: Double?
 
     public init(
         id: String,
@@ -58,7 +60,8 @@ public struct LineStatus: Codable, Equatable {
         runState: String = "",
         siteBrief: String = "",
         nodes: [LineNodeChoice] = [],
-        nodeName: String = ""
+        nodeName: String = "",
+        downloadBytesPerSecond: Double? = nil
     ) {
         self.id = id
         self.label = label
@@ -87,6 +90,7 @@ public struct LineStatus: Codable, Equatable {
         self.siteBrief = siteBrief
         self.nodes = nodes
         self.nodeName = nodeName
+        self.downloadBytesPerSecond = downloadBytesPerSecond
     }
 }
 

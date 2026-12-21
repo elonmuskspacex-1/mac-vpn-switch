@@ -66,7 +66,7 @@ vpn_ctl 兼容模式没有单独的 activate：换线把 activate 映射成原�
 
 「测速」对已启用线路各自的 `127.0.0.1` 端口做探测，协议用线路里写的 http 或 socks。默认目标是 `www.gstatic.com:80/generate_204`，只用来测延迟，可以在配置文件里改 `probeTargetHost`、`probeTargetPort`、`probePath`。
 
-测速不会调用 `vpn_ctl.sh switch`，也不会改系统代理。端口不是 `127.0.0.1` 时直接拒绝。
+测速不会调用 `vpn_ctl.sh switch`，也不会改系统代理。端口不是 `127.0.0.1` 时直接拒绝。手动「测速」还会经每条线路自己的 `127.0.0.1` 端口下载 `https://speed.cloudflare.com/__down?bytes=1500000`，最多 1.5 MB 或 3 秒，结果显示在「下载速度」列。每 20 秒的探活不做这次下载。历史记录在主窗口和菜单栏都能打开，可按切换、断线与异常、评分，以及线路筛选。
 
 ## 断线提醒
 

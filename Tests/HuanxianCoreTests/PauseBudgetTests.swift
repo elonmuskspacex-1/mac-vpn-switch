@@ -31,7 +31,8 @@ final class PauseBudgetTests: XCTestCase {
         XCTAssertTrue(after.paused)
         XCTAssertEqual(after.failures, 3)
         XCTAssertGreaterThanOrEqual((after.nextProbeAt ?? now).timeIntervalSince(harness.box.now), 29 * 60)
-        XCTAssertEqual(harness.sites.ports.filter { $0 == 7892 }.count, checks + CheckCatalog.throughProxy.count)
+        let telegramRetries = CheckCatalog.throughProxy.filter { $0.group == .telegram }.count
+        XCTAssertEqual(harness.sites.ports.filter { $0 == 7892 }.count, checks + CheckCatalog.throughProxy.count + telegramRetries)
         XCTAssertFalse(harness.native.proxies.contains { $0.0 == 7892 })
     }
 

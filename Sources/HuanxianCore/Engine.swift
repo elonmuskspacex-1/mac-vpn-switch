@@ -18,6 +18,7 @@ public final class Engine {
     private let portClassifier: PortClassifying?
     private let tunActor: TunActing?
     private let appControl: AppControlling?
+    private let download: DownloadMeasuring?
     private let linger: (TimeInterval) -> Void
     private let lock = NSLock()
     private let op = NSLock()
@@ -68,6 +69,8 @@ public final class Engine {
     private var watchDown: [String: Bool] = [:]
     private var lastSystem = SystemView()
     private var lifeCancel = false
+    private var downloadSpeeds: [String: Double] = [:]
+    private var historyNotes: [HistoryNote] = []
 
     public init(
         scripts: ScriptRunning,
@@ -88,6 +91,7 @@ public final class Engine {
         portClassifier: PortClassifying? = nil,
         tunActor: TunActing? = nil,
         appControl: AppControlling? = nil,
+        download: DownloadMeasuring? = nil,
         linger: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
     ) {
         self.scripts = scripts
@@ -107,6 +111,7 @@ public final class Engine {
         self.portClassifier = portClassifier
         self.tunActor = tunActor
         self.appControl = appControl
+        self.download = download
         self.linger = linger
         FileStore.ensureDirectory(paths.root)
         let scriptPath = vpnCtlPath ?? CtlPath.resolve(env: self.env, home: NSHomeDirectory())
@@ -128,6 +133,11 @@ public final class Engine {
         }
         for sample in probeLog {
             probes[sample.client] = sample
+        }
+        historyNotes = JSONLFile.load(HistoryNote.self, from: paths.history)
+        if let data = try? Data(contentsOf: paths.speeds),
+           let saved = try? JSONCoders.decoder().decode([String: Double].self, from: data) {
+            downloadSpeeds = saved
         }
         _ = TokenStore.loadOrCreate(at: paths.token)
         if !config.apiEnabled {
@@ -1216,6 +1226,75 @@ public final class Engine {
             }
             JSONLFile.save(probeLog, to: paths.probes)
         }
+        measureDownloads(lines)
+    }
+
+    /// Manual 测速 only. The 20 second tick does not download.
+    private func measureDownloads(_ lines: [ClientSpec]) {
+        guard let download else { return }
+        var measured: [String: Double] = [:]
+        for line in lines {
+            let discovered = withLock { endpoints.first { $0.clientID == line.id }?.mixedPort ?? 0 }
+            let port = discovered > 0 ? discovered : line.proxyPort
+            guard port > 0 else { continue }
+            let sample = download.measure(client: line.id, host: DownloadRate.proxyHost, port: port, proxyProtocol: line.proxyProtocol)
+            if let rate = sample.bytesPerSecond {
+                measured[line.id] = rate
+            }
+        }
+        withLock {
+            for (id, rate) in measured {
+                downloadSpeeds[id] = rate
+            }
+            if let data = try? JSONCoders.encoder().encode(downloadSpeeds) {
+                FileStore.write(data, to: paths.speeds, mode: 0o600)
+            }
+        }
+    }
+
+    public func history(filter: HistoryFilter = .all, clientID: String? = nil) -> [HistoryEvent] {
+        withLock {
+            let labels = Dictionary(uniqueKeysWithValues: clients.map { ($0.id, $0.label) })
+            let scores = scoreHistory.values.flatMap { $0 }
+            let merged = HistoryTimeline.merge(
+                switches: switchLog,
+                detects: detectLog,
+                scores: scores,
+                notes: historyNotes,
+                labels: labels
+            )
+            return HistoryTimeline.filter(merged, kind: filter, clientID: clientID)
+        }
+    }
+
+    public func historySummary(filter: HistoryFilter = .all, clientID: String? = nil) -> String {
+        HistoryTimeline.summary(history(filter: filter, clientID: clientID))
+    }
+
+    private func pausedFlagsUnlocked() -> [String: Bool] {
+        pauses.mapValues(\.paused)
+    }
+
+    private func recordPauseChangesUnlocked(before: [String: Bool]) {
+        let now = clock()
+        var changed = false
+        for client in clients {
+            let was = before[client.id] ?? false
+            let paused = pauses[client.id]?.paused ?? false
+            guard was != paused else { continue }
+            changed = true
+            historyNotes.append(HistoryNote(
+                at: now,
+                clientID: client.id,
+                title: paused ? "\(client.label) 已暂停" : "\(client.label) 已恢复",
+                detail: paused ? (pauses[client.id]?.banner ?? "连续失败") : "暂停已取消"
+            ))
+        }
+        guard changed else { return }
+        if historyNotes.count > 500 {
+            historyNotes = Array(historyNotes.suffix(500))
+        }
+        JSONLFile.save(historyNotes, to: paths.history)
     }
 
     private func performHoldingOp(client: String, source: SwitchOrigin, reason: String?, listenerPort: Int? = nil) -> SwitchAttempt {
@@ -1479,6 +1558,7 @@ public final class Engine {
             }
             observations[observation.id] = observation
             if sites == nil {
+                let before = pausedFlagsUnlocked()
                 let hard = Self.hardFailure(observation)
                 pauses[observation.id] = PausePolicy.record(
                     failed: hard,
@@ -1486,6 +1566,7 @@ public final class Engine {
                     state: pauses[observation.id] ?? LinePause(),
                     now: clock()
                 )
+                recordPauseChangesUnlocked(before: before)
             }
         }
         let summary = currentSummaryUnlocked()
@@ -1720,7 +1801,8 @@ public final class Engine {
                 runState: discoveredRunState(line),
                 siteBrief: siteBrief(card),
                 nodes: nodes,
-                nodeName: picture?.currentNode ?? ""
+                nodeName: picture?.currentNode ?? "",
+                downloadBytesPerSecond: downloadSpeeds[line.id]
             )
         }
         let synthetic = ["HEALTHY": summary.healthy ? "1" : "0"]
@@ -1853,7 +1935,9 @@ public final class Engine {
 
     public func unpause(clientID: String) {
         withLock {
+            let before = pausedFlagsUnlocked()
             pauses[clientID] = LinePause()
+            recordPauseChangesUnlocked(before: before)
             saveStateUnlocked()
         }
     }
@@ -1861,7 +1945,9 @@ public final class Engine {
     /// Explicit user pause. The 30 minute recovery probe will not clear this.
     public func pauseManually(clientID: String) {
         withLock {
+            let before = pausedFlagsUnlocked()
             pauses[clientID] = PausePolicy.manual("用户暂停")
+            recordPauseChangesUnlocked(before: before)
             saveStateUnlocked()
         }
     }
@@ -1937,7 +2023,8 @@ public final class Engine {
             checkCompleted = 0
         }
         let samples = ParallelWork.run(items: jobs, limit: CheckCatalog.concurrency) { job in
-            let sample = sites.check(
+            let sample = SiteProbe.check(
+                sites,
                 target: job.1,
                 proxyPort: job.0.proxyPort,
                 proxyProtocol: job.0.proxyProtocol,
@@ -1953,6 +2040,7 @@ public final class Engine {
             grouped[client.id] = entry
         }
         let action: HealthAction = withLock {
+            let pausedBeforeHealth = pausedFlagsUnlocked()
             for (id, entry) in grouped {
                 let card = ScoreRules.card(
                     key: LineKey(clientID: id),
@@ -2010,6 +2098,7 @@ public final class Engine {
                     }
                 }
             }
+            recordPauseChangesUnlocked(before: pausedBeforeHealth)
             saveStateUnlocked()
             let cards = latestCardsUnlocked()
             let current = cards.first { $0.key.clientID == currentID && $0.key.node == nil }
@@ -2073,7 +2162,8 @@ public final class Engine {
 
     private func review(client: ClientSpec, sites: SiteChecking, now: Date) -> Scorecard? {
         let outcomes = CheckCatalog.throughProxy.map { target in
-            sites.check(
+            SiteProbe.check(
+                sites,
                 target: target,
                 proxyPort: client.proxyPort,
                 proxyProtocol: client.proxyProtocol,

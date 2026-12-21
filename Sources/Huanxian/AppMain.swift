@@ -61,7 +61,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             clashPictures: clash,
             portClassifier: LoopbackPortClassifier(),
             tunActor: AppTunActor(clash: clash),
-            appControl: DarwinAppControl(env: runtimeEnv)
+            appControl: DarwinAppControl(env: runtimeEnv),
+            download: ProxyDownloadMeasurer()
         )
         windowController = MainWindowController()
         super.init()
@@ -142,6 +143,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         windowController.onSpeedtest = { [weak self] in self?.speedtest() }
+        windowController.onHistory = { [weak self] filter, clientID in
+            self?.engine.history(filter: filter, clientID: clientID) ?? []
+        }
         windowController.onRefresh = { [weak self] in self?.refresh() }
         windowController.onSwitch = { [weak self] id in self?.switchLine(id, source: .window) }
         windowController.onUnpause = { [weak self] id in
@@ -326,6 +330,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         copyOutput.target = self
         copyOutput.isEnabled = !snap.lastOutput.isEmpty
         menu.addItem(copyOutput)
+        let historyItem = NSMenuItem(title: "历史记录", action: #selector(menuHistory), keyEquivalent: "")
+        historyItem.target = self
+        menu.addItem(historyItem)
         let copyLogs = NSMenuItem(title: "复制切换记录", action: #selector(menuCopyLogs), keyEquivalent: "")
         copyLogs.target = self
         menu.addItem(copyLogs)
@@ -604,6 +611,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func menuCopyOutput() { copy(engine.snapshot().lastOutput) }
     @objc private func menuCopyLogs() { copy(engine.logsText()) }
+    @objc private func menuHistory() { windowController.showHistory() }
     @objc private func quit() { NSApp.terminate(nil) }
 }
 

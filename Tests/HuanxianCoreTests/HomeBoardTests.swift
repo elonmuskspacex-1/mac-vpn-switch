@@ -4,7 +4,8 @@ import XCTest
 final class HomeBoardTests: XCTestCase {
     func testHomePageKeepsAnalysisAndLogsOffTheMainSurface() {
         let page = HomeBoard.page(snapshot: sampleSnapshot(), report: sampleReport(label: "小火箭"))
-        XCTAssertEqual(page.actions, ["测速", "刷新", "网址检测"])
+        XCTAssertEqual(page.actions, ["测速", "刷新", "网址检测", "历史记录"])
+        XCTAssertEqual(page.columnTitles, ["来源", "名称", "延时", "下载速度"])
         XCTAssertEqual(page.columnTitles, ["来源", "名称", "延时", "下载速度"])
         XCTAssertFalse(page.actions.contains("选择线路"))
         XCTAssertFalse(page.actions.contains("详细分析"))

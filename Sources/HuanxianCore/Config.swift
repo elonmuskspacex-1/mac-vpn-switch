@@ -31,6 +31,8 @@ public struct AppPaths: Equatable {
     public var scores: URL { root.appendingPathComponent("scores.json") }
     public var urlChecks: URL { root.appendingPathComponent("url-checks.json") }
     public var urlCheckLast: URL { root.appendingPathComponent("url-check-last.json") }
+    public var history: URL { root.appendingPathComponent("history.jsonl") }
+    public var speeds: URL { root.appendingPathComponent("speeds.json") }
 
     public static func production(home: String = NSHomeDirectory()) -> AppPaths {
         AppPaths(

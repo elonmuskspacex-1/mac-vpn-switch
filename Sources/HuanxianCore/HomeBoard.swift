@@ -29,7 +29,7 @@ public enum HomeColumn {
         + source + name + latency + speed + detail + power + tun
         + gap * 8
     public static let columnTitles = ["来源", "名称", "延时", "下载速度"]
-    public static let homeActions = ["测速", "刷新", "网址检测"]
+    public static let homeActions = ["测速", "刷新", "网址检测", "历史记录"]
     public static let homeToggles = ["自动换线", "自动 TUN", "自动管理客户端"]
     public static let settingsTitle = "设置"
     public static let accentActions = ["测速"]
@@ -245,10 +245,9 @@ public enum HomeBoard {
         return HomeColumn.emptyValue
     }
 
-    /// Throughput is not measured. Leave the cell empty rather than inventing a speed.
+    /// Last manual download measurement. Unmeasured or failed stays empty.
     public static func speedText(_ line: LineStatus) -> String {
-        _ = line
-        return HomeColumn.emptyValue
+        DownloadRate.format(line.downloadBytesPerSecond)
     }
 
     public static func detail(snapshot: AppSnapshot, report: AnalysisReport) -> HomeDetail {
